@@ -47,6 +47,29 @@ SimulationRequest = runtime.SimulationRequest
 SimulationResult = runtime.SimulationResult
 STARTUP_PREVIEW_ASPECT_RATIO = (3, 2)
 
+_RAW_EXTENSIONS = frozenset({
+    '3fr', 'ari', 'arw', 'bay', 'braw', 'cap', 'cr2', 'cr3', 'crw',
+    'dcr', 'dcs', 'dng', 'drf', 'eip', 'erf', 'fff', 'gpr', 'iiq',
+    'k25', 'kdc', 'mdc', 'mef', 'mos', 'mrw', 'nef', 'nrw', 'obm',
+    'orf', 'pef', 'ptx', 'pxn', 'r3d', 'raf', 'raw', 'rw2', 'rwl',
+    'rwz', 'sr2', 'srf', 'srw', 'x3f',
+})
+
+
+def _next_available_path(path: Path) -> Path:
+    """Return *path* if it doesn't exist, otherwise append _01, _02, ... to the stem."""
+    if not path.exists():
+        return path
+    stem = path.stem
+    suffix = path.suffix
+    parent = path.parent
+    counter = 1
+    while True:
+        candidate = parent / f"{stem}_{counter:02d}{suffix}"
+        if not candidate.exists():
+            return candidate
+        counter += 1
+
 
 class _DirMemoryDialog:
     """Wraps QFileDialog to open in the last-used directory via QSettings."""
@@ -56,8 +79,9 @@ class _DirMemoryDialog:
 
     def get_save_file_name(self, parent, title, filename, file_filter):
         last_dir = load_dialog_dir(self._key)
-        initial = str(Path(last_dir) / Path(filename).name) if last_dir else filename
-        path, fmt = QFileDialog.getSaveFileName(parent, title, initial, file_filter)
+        initial = Path(last_dir) / Path(filename).name if last_dir else Path(filename)
+        initial = _next_available_path(initial)
+        path, fmt = QFileDialog.getSaveFileName(parent, title, str(initial), file_filter)
         if path:
             save_dialog_dir(self._key, str(Path(path).parent))
         return path, fmt
@@ -147,6 +171,7 @@ class GuiController:
         self._auto_preview_scheduled = False
         self._pending_auto_preview = False
         self._active_simulation_reports_status = True
+        self._current_input_path: str | None = None
 
     def show_startup_placeholder(self) -> None:
         if self._white_border_layer() is not None:
@@ -169,11 +194,13 @@ class GuiController:
         self._home_input_stack()
 
     def load_input_image(self, path: str) -> None:
+        self._current_input_path = path
         image = load_image_oiio(path)[..., :3]
         self._set_or_add_input_stack(image)
         self._request_auto_preview_if_enabled()
 
     def load_raw_image(self, path: str) -> None:
+        self._current_input_path = path
         gui_state = collect_gui_state(widgets=self._widgets)
         set_status(self._viewer, "Loading raw...", timeout_ms=0)
         lens_info: dict[str, str] = {}
@@ -206,6 +233,15 @@ class GuiController:
         else:
             set_status(self._viewer, "Loaded raw")
         self._request_auto_preview_if_enabled()
+
+    def load_dropped_file(self, path: str) -> None:
+        ext = Path(path).suffix.lstrip('.').lower()
+        if ext in _RAW_EXTENSIONS:
+            self._widgets.load_raw.set_path(path)
+            self.load_raw_image(path)
+        else:
+            self._widgets.filepicker.set_path(path)
+            self.load_input_image(path)
 
     def refresh_preview_cache(self, *_args) -> None:
         input_image = self._current_input_image
@@ -294,10 +330,14 @@ class GuiController:
             QMessageBox.warning(dialog_parent(self._viewer), 'Save output', 'Run a simulation before saving the output layer.')
             return
 
+        if self._current_input_path:
+            default_filename = Path(self._current_input_path).stem + '.jpeg'
+        else:
+            default_filename = 'output.png'
         filepath, _ = _DirMemoryDialog('save_output').get_save_file_name(
             dialog_parent(self._viewer),
             'Save output image',
-            'output.png',
+            default_filename,
             'Images (*.png *.jpg *.jpeg *.exr)',
         )
         if not filepath:

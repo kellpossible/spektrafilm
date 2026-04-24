@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Callable
 from typing import Any, cast
 
 from qtpy import QtGui, QtWidgets
-from qtpy.QtCore import Qt
+from qtpy.QtCore import QEvent, QObject, Qt, Signal
 
 if TYPE_CHECKING:
     import napari
@@ -40,10 +40,49 @@ DEFAULT_CONTROLS_PANEL_WIDTH = 420
 DEFAULT_VIEWER_SPLITTER_WIDTH = 1040
 _DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 _DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19
+class _DropEventFilter(QObject):
+    """Intercepts drag-and-drop on any widget and forwards file paths as a signal."""
+
+    file_dropped = Signal(str)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.DragEnter:
+            if event.mimeData().hasUrls():
+                event.acceptProposedAction()
+                return True
+        elif event.type() == QEvent.Drop:
+            urls = event.mimeData().urls()
+            if urls:
+                path = urls[0].toLocalFile()
+                if path:
+                    self.file_dropped.emit(path)
+                    return True
+        return False
+
+
+def _install_drop_filter(widget: QWidget, drop_filter: _DropEventFilter) -> None:
+    """Install *drop_filter* on *widget* and all its descendants, enabling drops."""
+    widget.setAcceptDrops(True)
+    widget.installEventFilter(drop_filter)
+    for child in widget.findChildren(QWidget):
+        child.setAcceptDrops(True)
+        child.installEventFilter(drop_filter)
+
+
 class AppMainWindow(QMainWindow):
+    file_dropped = Signal(str)
+
     def __init__(self) -> None:
         super().__init__()
         self._viewer_status_bar: QStatusBar | None = None
+        self._drop_filter = _DropEventFilter(self)
+        self._drop_filter.file_dropped.connect(self.file_dropped)
+        self.setAcceptDrops(True)
+        self.installEventFilter(self._drop_filter)
+
+    def install_drop_filter(self, widget: QWidget) -> None:
+        """Enable drag-and-drop on *widget* and all its children."""
+        _install_drop_filter(widget, self._drop_filter)
 
     def set_viewer_status_bar(self, status_bar: QStatusBar) -> None:
         self._viewer_status_bar = status_bar
@@ -477,6 +516,7 @@ def build_main_window(viewer: napari.Viewer, controls_panel: QWidget) -> QMainWi
     central_layout.addWidget(splitter, 1)
 
     main_window.setCentralWidget(central)
+    main_window.install_drop_filter(viewer_widget)
     _request_dark_title_bar(main_window)
     main_window.statusBar().showMessage('ready', 3000)
     return main_window

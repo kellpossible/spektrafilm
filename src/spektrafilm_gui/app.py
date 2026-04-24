@@ -289,6 +289,7 @@ def create_app() -> GuiApp:
     _warmup_launch_input_path(gui_state)
     controller = initialize_controller(viewer=viewer, widgets=widgets)
     main_window = build_main_window_for_app(viewer=viewer, widgets=widgets)
+    main_window.file_dropped.connect(controller.load_dropped_file)
     _schedule_background_warmup()
     return GuiApp(
         viewer=viewer,

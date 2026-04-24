@@ -281,7 +281,7 @@ def test_create_app_syncs_display_transform_availability_before_connecting(monke
 
     fake_viewer = object()
     fake_widgets = SimpleNamespace(display=SimpleNamespace(use_display_transform=object(), gray_18_canvas=StubToggle(True)))
-    fake_main_window = object()
+    fake_main_window = SimpleNamespace(file_dropped=FakeSignal())
 
     monkeypatch.setattr(app_module, '_background_warmup_started', False)
     monkeypatch.setattr(app_module, '_background_warmup_scheduled', False)
@@ -292,7 +292,7 @@ def test_create_app_syncs_display_transform_availability_before_connecting(monke
     fake_gui_state = object()
     monkeypatch.setattr(app_module, 'load_default_gui_state', lambda: fake_gui_state)
     monkeypatch.setattr(app_module, 'apply_gui_state', lambda state, *, widgets: captured.setdefault('applied', (state, widgets)))
-    fake_controller = object()
+    fake_controller = SimpleNamespace(load_dropped_file=object())
 
     def fake_initialize_controller(*, viewer, widgets):
         captured['controller_args'] = (viewer, widgets)
@@ -319,6 +319,7 @@ def test_create_app_syncs_display_transform_availability_before_connecting(monke
     assert app.widgets is fake_widgets
     assert app.controller is fake_controller
     assert app.main_window is fake_main_window
+    assert fake_main_window.file_dropped.connected == [fake_controller.load_dropped_file]
 
 
 def test_connect_controller_signals_wires_all_widget_events() -> None:

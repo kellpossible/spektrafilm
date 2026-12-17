@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -137,6 +138,21 @@ def save_image_oiio(*args, **kwargs):
     return import_module('spektrafilm.utils.io').save_image_oiio(*args, **kwargs)
 
 
+def save_image_with_metadata(filepath, image_data, *, provenance, color_space, cctf_encoded, save_image):
+    image_metadata = import_module('spektrafilm.utils.image_metadata')
+    process = None
+    if provenance.film_stock is not None:
+        process = image_metadata.FilmProcess(film_stock=provenance.film_stock, print_paper=provenance.print_paper)
+    metadata = image_metadata.OutputMetadata(
+        source_path=provenance.source_path,
+        source_is_oriented=provenance.source_is_raw,
+        color_space=color_space,
+        cctf_encoded=cctf_encoded,
+        process=process,
+    )
+    return image_metadata.save_image_with_metadata(filepath, image_data, metadata, save_image=save_image)
+
+
 def load_and_process_raw_file(*args, **kwargs):
     return import_module('spektrafilm.utils.raw_file_processor').load_and_process_raw_file(*args, **kwargs)
 
@@ -148,6 +164,16 @@ def resize_for_preview(*args, **kwargs):
 colour = _LazyModuleProxy(_import_colour_module)
 PILImage = _LazyModuleProxy(_import_pil_image_module)
 ImageCms = _LazyModuleProxy(_import_imagecms_module)
+
+
+@dataclass(frozen=True, slots=True)
+class OutputProvenance:
+    """Where an output image came from: its source file and simulated process."""
+
+    source_path: str | None = None
+    source_is_raw: bool = False
+    film_stock: str | None = None
+    print_paper: str | None = None
 
 
 class GuiController:
@@ -172,6 +198,9 @@ class GuiController:
         self._pending_auto_preview = False
         self._active_simulation_reports_status = True
         self._current_input_path: str | None = None
+        self._current_input_is_raw = False
+        self._active_simulation_provenance = OutputProvenance()
+        self._output_provenance = OutputProvenance()
 
     def show_startup_placeholder(self) -> None:
         if self._white_border_layer() is not None:
@@ -194,13 +223,13 @@ class GuiController:
         self._home_input_stack()
 
     def load_input_image(self, path: str) -> None:
-        self._current_input_path = path
         image = load_image_oiio(path)[..., :3]
+        self._current_input_path = path
+        self._current_input_is_raw = False
         self._set_or_add_input_stack(image)
         self._request_auto_preview_if_enabled()
 
     def load_raw_image(self, path: str) -> None:
-        self._current_input_path = path
         gui_state = collect_gui_state(widgets=self._widgets)
         set_status(self._viewer, "Loading raw...", timeout_ms=0)
         lens_info: dict[str, str] = {}
@@ -220,6 +249,8 @@ class GuiController:
             set_status(self._viewer, 'Load raw failed')
             return
 
+        self._current_input_path = path
+        self._current_input_is_raw = True
         self._set_or_add_input_stack(image)
 
         lens_summary = lens_info.get('summary')
@@ -373,12 +404,22 @@ class GuiController:
                 apply_cctf_encoding=saving_cctf_encoding,
             )
         try:
-            save_image_oiio(filepath, image_data)
+            metadata_warnings = save_image_with_metadata(
+                filepath,
+                image_data,
+                provenance=self._output_provenance,
+                color_space=saving_color_space,
+                cctf_encoded=saving_cctf_encoding,
+                save_image=save_image_oiio,
+            )
         except (OSError, ValueError) as exc:
             QMessageBox.critical(dialog_parent(self._viewer), 'Save output', f'Failed to save output image.\n\n{exc}')
             return
 
-        set_status(self._viewer, f'Saved output image to {filepath}')
+        status = f'Saved output image to {filepath}'
+        if metadata_warnings:
+            status += f' ({"; ".join(metadata_warnings)})'
+        set_status(self._viewer, status)
 
     def save_current_as_default(self) -> None:
         persistence_actions.save_current_as_default(
@@ -649,6 +690,16 @@ class GuiController:
         is_checked = getattr(toggle, 'isChecked', None)
         self.set_gray_18_canvas_enabled(bool(is_checked()) if callable(is_checked) else False)
 
+    def _provenance_for_state(self, state) -> OutputProvenance:
+        """Describe an output simulated now from the current input and ``state``."""
+        simulation = state.simulation
+        return OutputProvenance(
+            source_path=self._current_input_path,
+            source_is_raw=self._current_input_is_raw,
+            film_stock=simulation.film_stock,
+            print_paper=None if simulation.scan_film else simulation.print_paper,
+        )
+
     def _execute_simulation_request(self, request: SimulationRequest) -> SimulationResult:
         return runtime.execute_simulation_request(
             request,
@@ -689,6 +740,7 @@ class GuiController:
             use_display_transform=state.display.use_display_transform,
         )
 
+        self._active_simulation_provenance = self._provenance_for_state(state)
         worker = runtime.SimulationWorker(request, execute_request=self._execute_simulation_request)
         worker.signals.finished.connect(self._on_simulation_finished)
         worker.signals.failed.connect(self._on_simulation_failed)
@@ -706,6 +758,7 @@ class GuiController:
         self._active_simulation_label = None
         self._active_simulation_reports_status = True
         self._set_simulation_controls_enabled(True)
+        self._output_provenance = self._active_simulation_provenance
         self._set_or_add_output_layer(
             result.display_image,
             float_image=result.float_image,
@@ -757,6 +810,7 @@ class GuiController:
             output_color_space=state.simulation.output_color_space,
             use_display_transform=state.display.use_display_transform,
         )
+        self._output_provenance = self._provenance_for_state(state)
         self._set_or_add_output_layer(
             scan_display,
             float_image=scan,

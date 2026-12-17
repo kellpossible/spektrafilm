@@ -371,6 +371,19 @@ wheels = [
 ]
 
 [[package]]
+name = "exiv2"
+version = "0.19.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/fa/d1/0fd592470af1de7c0cb4e56f0e11f9f08c3c3eaa0958abdd7b4d5bc878be/exiv2-0.19.2.tar.gz", hash = "sha256:b07031aeefe9248866a0fbf5a8270c7504abced116cf998537d3bc15f353909c", size = 2582831, upload-time = "2026-08-31T12:24:40.321Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ae/75/4104616d3f1d6ce094e666c1a473980585dc1c8cf14e9211326beee61394/exiv2-0.19.2-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:91619fbb4b1a0bbb5bdaf509a94a2bfc0c32b9dc169062445c79301adbcff701", size = 6038688, upload-time = "2026-08-31T11:08:04.299Z" },
+    { url = "https://files.pythonhosted.org/packages/57/5a/e08be697724ea061051d0a3675167b5ab24ddb85b681483f1b5dc4bb4ba9/exiv2-0.19.2-cp313-cp313-macosx_14_0_x86_64.whl", hash = "sha256:cc6601b1fe4ffb1faef71885ea07533ea90d641bd104dc8dbfd9b36015eb6a18", size = 6144564, upload-time = "2026-08-31T11:09:05.465Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/3a/14c6d19f0b72420be6a32693d1c24db9788982b3cd1d1d4164b957d1b1e4/exiv2-0.19.2-cp313-cp313-manylinux_2_27_aarch64.whl", hash = "sha256:34b57f6deec71871fe5ff1e957496202de1e88bb041bf9c9ca37e4c5025fbd21", size = 15413225, upload-time = "2026-08-31T11:11:52.754Z" },
+    { url = "https://files.pythonhosted.org/packages/40/71/d77e71b3551692c8d7294f3c89e50dfe72eb06ad8ea37f85e7b7c6f87928/exiv2-0.19.2-cp313-cp313-manylinux_2_27_x86_64.whl", hash = "sha256:c48796927cfda3fe038fbf475d018c4d4f4367db6fba84c8df947ac8d57c0edb", size = 15798825, upload-time = "2026-08-31T11:14:20.69Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/38/5c2b4d8d8cd55352be3034b493eb15a82ffa1960a23546bd771b2bdaab09/exiv2-0.19.2-cp313-cp313-win_amd64.whl", hash = "sha256:56d21755cf913655c29d035c45dbfb97d25997cbb37ccdfaa3ddf8ef32c65311", size = 8807210, upload-time = "2026-08-31T11:15:57.762Z" },
+]
+
+[[package]]
 name = "flexcache"
 version = "0.3"
 source = { registry = "https://pypi.org/simple" }
@@ -1816,6 +1829,7 @@ source = { editable = "." }
 dependencies = [
     { name = "colour-science" },
     { name = "exifread" },
+    { name = "exiv2" },
     { name = "imagecodecs" },
     { name = "lensfunpy" },
     { name = "lmfit" },
@@ -1846,6 +1860,7 @@ dev = [
 requires-dist = [
     { name = "colour-science", specifier = "~=0.4.6" },
     { name = "exifread", specifier = "~=3.5.1" },
+    { name = "exiv2", specifier = ">=0.19.2" },
     { name = "imagecodecs", specifier = ">=2026.11.11" },
     { name = "lensfunpy", specifier = "~=1.18.0" },
     { name = "lmfit", specifier = "~=1.3.2" },

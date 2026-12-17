@@ -34,6 +34,7 @@ dependencies = [
     "pyconify~=0.2.1",
     "imagecodecs>=2026.11.11",
     "tifffile>=2026.4.11",
+    "exiv2>=0.19.2",
 ]
 
 [project.optional-dependencies]

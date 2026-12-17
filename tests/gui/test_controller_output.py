@@ -52,15 +52,21 @@ def _configure_save_output(monkeypatch, controller: GuiController, output_layer:
     monkeypatch.setattr(controller_module, 'collect_gui_state', lambda *, widgets: gui_state)
 
 
-def _capture_saved_output(monkeypatch, captured: dict[str, object]) -> None:
+def _capture_saved_output(monkeypatch, captured: dict[str, object], *, metadata_warnings: tuple[str, ...] = ()) -> None:
     def fake_save_image_oiio(filepath, image_data) -> None:
         captured.setdefault('saved', (filepath, image_data.copy()))
+
+    def fake_save_image_with_metadata(filepath, image_data, *, save_image, **metadata) -> list[str]:
+        captured.setdefault('metadata', metadata)
+        save_image(filepath, image_data)
+        return list(metadata_warnings)
 
     monkeypatch.setattr(
         controller_module,
         'save_image_oiio',
         fake_save_image_oiio,
     )
+    monkeypatch.setattr(controller_module, 'save_image_with_metadata', fake_save_image_with_metadata)
 
 
 def _run_save_output_case(
@@ -224,6 +230,73 @@ def test_save_output_layer_respects_recorded_render_metadata(
     saved_path, saved_image = captured['saved']
     assert saved_path == 'output.png'
     np.testing.assert_allclose(saved_image, captured['float_image'] + expected_saved_delta)
+
+
+def _save_output_with_metadata(monkeypatch, *, metadata_warnings: tuple[str, ...]) -> dict[str, object]:
+    float_image = np.full((2, 2, 3), 0.5, dtype=np.float32)
+    output_layer = _make_output_layer(float_image, output_color_space='Display P3', output_cctf_encoding=True)
+    controller = GuiController(viewer=object(), widgets=object())
+    controller._output_provenance = controller_module.OutputProvenance(
+        source_path='photo.dng',
+        source_is_raw=True,
+        film_stock='kodak_gold_200',
+        print_paper='kodak_supra_endura',
+    )
+    captured: dict[str, object] = {}
+    gui_state = make_test_controller_gui_state()
+    gui_state.simulation.saving_color_space = 'Display P3'
+    gui_state.simulation.saving_cctf_encoding = True
+    _configure_save_output(monkeypatch, controller, output_layer, gui_state, captured)
+    _capture_saved_output(monkeypatch, captured, metadata_warnings=metadata_warnings)
+
+    controller.save_output_layer()
+    return captured
+
+
+def test_save_output_layer_records_output_provenance_and_saving_colour_space(monkeypatch) -> None:
+    captured = _save_output_with_metadata(monkeypatch, metadata_warnings=())
+
+    assert captured['metadata'] == {
+        'provenance': controller_module.OutputProvenance(
+            source_path='photo.dng',
+            source_is_raw=True,
+            film_stock='kodak_gold_200',
+            print_paper='kodak_supra_endura',
+        ),
+        'color_space': 'Display P3',
+        'cctf_encoded': True,
+    }
+    assert captured['saved'][0] == 'output.png'
+    assert captured['status'] == 'Saved output image to output.png'
+
+
+def test_save_output_layer_reports_metadata_warnings_in_the_status(monkeypatch) -> None:
+    captured = _save_output_with_metadata(monkeypatch, metadata_warnings=('metadata of photo.dng could not be read: bad file',))
+
+    assert captured['status'] == 'Saved output image to output.png (metadata of photo.dng could not be read: bad file)'
+
+
+def test_save_image_with_metadata_builds_the_metadata_request(tmp_path) -> None:
+    output = tmp_path / 'output.jpeg'
+    provenance = controller_module.OutputProvenance(film_stock='kodak_gold_200', print_paper=None)
+
+    warnings = controller_module.save_image_with_metadata(
+        str(output),
+        np.full((2, 2, 3), 0.5, dtype=np.float32),
+        provenance=provenance,
+        color_space='sRGB',
+        cctf_encoded=True,
+        save_image=controller_module.save_image_oiio,
+    )
+
+    assert warnings == []
+    import exiv2
+
+    saved = exiv2.ImageFactory.open(str(output))
+    saved.readMetadata()
+    recorded = {datum.key(): datum.toString() for datum in saved.xmpData()}
+    assert recorded['Xmp.spektrafilm.FilmStock'] == 'kodak_gold_200'
+    assert 'Xmp.spektrafilm.PrintPaper' not in recorded
 
 
 @pytest.mark.parametrize(

@@ -50,7 +50,7 @@ def load_image_oiio(filename):
     finally:
         in_img.close()
 
-def save_image_oiio(filename, image_data, bit_depth=32):
+def save_image_oiio(filename, image_data, bit_depth=32, attributes=None):
     """
     Save a floating-point (double) image with 3 channels as a 16-bit image file.
     For PNG files, the image data is scaled to the [0,65535] range and saved as uint16.
@@ -60,6 +60,8 @@ def save_image_oiio(filename, image_data, bit_depth=32):
     Parameters:
             filename (str): The output file name (e.g., "saved_image.png", "saved_image.jpg", or "saved_image.exr")
       image_data (np.ndarray): The input image data as a NumPy array with shape (height, width, 3).
+      attributes (iterable): Optional metadata to store in the file header, as
+        (name, type, value) tuples where type is an OpenImageIO TypeDesc or its name.
     """
     # Extract image dimensions and number of channels
     height, width, nchannels = image_data.shape
@@ -94,6 +96,11 @@ def save_image_oiio(filename, image_data, bit_depth=32):
     else:
         raise ValueError("Unsupported file extension: " + ext)
     
+    for name, attribute_type, value in attributes or ():
+        if isinstance(attribute_type, str):
+            attribute_type = oiio.TypeDesc(attribute_type)
+        spec.attribute(name, attribute_type, value)
+
     # Create an ImageOutput for writing the file
     out = oiio.ImageOutput.create(filename)
     if not out:

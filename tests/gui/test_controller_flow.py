@@ -845,3 +845,91 @@ def test_on_simulation_finished_skips_completed_status_for_silent_preview(monkey
 
     assert 'status_calls' not in captured
     assert controller._active_simulation_reports_status is True
+
+
+def _stub_input_loading(monkeypatch, controller: GuiController, gui_state) -> None:
+    monkeypatch.setattr(controller_module, 'collect_gui_state', lambda *, widgets: gui_state)
+    monkeypatch.setattr(controller_module, 'set_status', lambda *args, **kwargs: None)
+    monkeypatch.setattr(controller_module, 'dialog_parent', lambda viewer: None)
+    monkeypatch.setattr(controller_module.QMessageBox, 'critical', lambda *args: None)
+    monkeypatch.setattr(controller, '_set_or_add_input_stack', lambda image: None)
+    monkeypatch.setattr(controller, '_request_auto_preview_if_enabled', lambda: None)
+
+
+def test_loading_records_the_input_path_and_whether_it_is_raw(monkeypatch) -> None:
+    controller = GuiController(viewer=object(), widgets=object())
+    _stub_input_loading(monkeypatch, controller, make_test_controller_gui_state())
+    image = np.zeros((2, 2, 3), dtype=np.float32)
+    monkeypatch.setattr(controller_module, 'load_and_process_raw_file', lambda path, **kwargs: image)
+    monkeypatch.setattr(controller_module, 'load_image_oiio', lambda path: image)
+
+    controller.load_raw_image('photo.dng')
+    assert (controller._current_input_path, controller._current_input_is_raw) == ('photo.dng', True)
+
+    controller.load_input_image('photo.tif')
+    assert (controller._current_input_path, controller._current_input_is_raw) == ('photo.tif', False)
+
+
+def test_failed_raw_load_keeps_the_previous_input_path(monkeypatch) -> None:
+    controller = GuiController(viewer=object(), widgets=object())
+    _stub_input_loading(monkeypatch, controller, make_test_controller_gui_state())
+    controller._current_input_path = 'previous.tif'
+
+    def failing_load(path, **kwargs):
+        raise ValueError('unsupported')
+
+    monkeypatch.setattr(controller_module, 'load_and_process_raw_file', failing_load)
+
+    controller.load_raw_image('broken.dng')
+
+    assert (controller._current_input_path, controller._current_input_is_raw) == ('previous.tif', False)
+
+
+@pytest.mark.parametrize(
+    ('scan_film', 'expected_print_paper'),
+    [(False, 'kodak_supra_endura'), (True, None)],
+    ids=['printed', 'film-scanned'],
+)
+def test_finished_simulation_records_the_provenance_it_started_with(monkeypatch, scan_film, expected_print_paper) -> None:
+    simulation_section = SimpleNamespace(preview_button=None, scan_button=None, save_button=None)
+    controller = GuiController(viewer=object(), widgets=SimpleNamespace(simulation=simulation_section))
+    gui_state = make_test_controller_gui_state()
+    gui_state.simulation.film_stock = 'kodak_portra_400'
+    gui_state.simulation.print_paper = 'kodak_supra_endura'
+    gui_state.simulation.scan_film = scan_film
+    controller._current_preview_image = np.full((2, 2, 3), 0.25, dtype=np.float32)
+    controller._current_input_path = 'first.dng'
+    controller._current_input_is_raw = True
+    monkeypatch.setattr(controller, '_sync_white_border', lambda *, white_padding: None)
+    monkeypatch.setattr(controller_module, 'collect_gui_state', lambda *, widgets: gui_state)
+    monkeypatch.setattr(controller_module, 'build_params_from_state', lambda state: object())
+    monkeypatch.setattr(controller_module, 'set_status', lambda *args, **kwargs: None)
+    monkeypatch.setattr(controller._thread_pool, 'start', lambda worker: None)
+    monkeypatch.setattr(controller, '_set_or_add_output_layer', lambda image, **kwargs: None)
+
+    controller._start_simulation(source_layer_name=INPUT_PREVIEW_LAYER_NAME, mode_label='Preview')
+    assert controller._output_provenance == controller_module.OutputProvenance()
+
+    # A new input and different settings chosen while the simulation runs must
+    # not be attributed to the output it produces.
+    controller._current_input_path = 'second.tif'
+    controller._current_input_is_raw = False
+    gui_state.simulation.film_stock = 'kodak_gold_200'
+
+    controller._on_simulation_finished(
+        controller_module.SimulationResult(
+            mode_label='Preview',
+            display_image=np.full((2, 2, 3), 9, dtype=np.uint8),
+            float_image=np.full((2, 2, 3), 0.5, dtype=np.float32),
+            output_color_space='sRGB',
+            use_display_transform=False,
+            status_message='',
+        )
+    )
+
+    assert controller._output_provenance == controller_module.OutputProvenance(
+        source_path='first.dng',
+        source_is_raw=True,
+        film_stock='kodak_portra_400',
+        print_paper=expected_print_paper,
+    )

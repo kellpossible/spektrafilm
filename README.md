@@ -175,7 +175,7 @@ Snapshot files are never updated automatically during pytest runs.
 ## GUI
 When launching the GUI, a `napari` window should appear. Note that `napari` is not color-managed. The way I work is to set the screen and operating system color profile to sRGB, and I set the output color space of the simulation to sRGB. On Windows, the GUI will try to get the display profile and convert the final image for viewing; if successful, this will be indicated in the status bar.
 
-You can import camera RAW files directly from the `import raw` section. Choose the white balance mode (`as shot`, `daylight`, `tungsten`, or `custom`), set temperature and tint when using `custom`, then click `select file`. The RAW importer uses `rawpy` and converts the image to the current `input color space` and `apply CCTF decoding` settings. You can use `reprocess raw` to reload the same file and reprocess it with the new settings.
+You can import camera RAW files directly from the `import raw` section. Choose the white balance mode (`as shot`, `daylight`, `tungsten`, or `custom`), set temperature and tint when using `custom`, then click `select file`. The RAW importer uses `rawpy` and converts the image to the current `input color space` and `apply CCTF decoding` settings. DNG files compressed with JPEG XL, such as iPhone ProRAW, are not supported by `rawpy` and are decoded with `tifffile` and `imagecodecs` instead, with matching colour handling. You can use `reprocess raw` to reload the same file and reprocess it with the new settings.
 
 > [!TIP]
 > Hover over the widgets and controls to see a helpful tooltip.

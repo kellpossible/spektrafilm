@@ -11,6 +11,8 @@ import numpy as np
 import rawpy
 from scipy.ndimage import map_coordinates
 
+from spektrafilm.utils.jpeg_xl_dng import load_jpeg_xl_dng
+
 _TUNGSTEN_TEMPERATURE = 2850.0
 _DAYLIGHT_REFERENCE_TEMPERATURE = 6504.0
 _ACES_COLOURSPACE = colour.RGB_COLOURSPACES["ACES2065-1"]
@@ -141,8 +143,9 @@ def _dng_uses_jpeg_xl(raw_path: str | PathLike[str]) -> bool:
 
     DNG 1.7 files such as iPhone ProRAW captures saved in a "JPEG XL" format
     store their raw tiles with compression ``52546``, which the LibRaw build
-    bundled with ``rawpy`` cannot decode. Only the main IFD chain and its
-    SubIFDs are inspected; unreadable or non-TIFF files return ``False``.
+    bundled with ``rawpy`` cannot decode; they are loaded with
+    ``load_jpeg_xl_dng`` instead. Only the main IFD chain and its SubIFDs are
+    inspected; unreadable or non-TIFF files return ``False``.
     """
     try:
         with open(str(raw_path), "rb") as f:
@@ -177,23 +180,12 @@ def _dng_uses_jpeg_xl(raw_path: str | PathLike[str]) -> bool:
     return False
 
 
-def _describe_libraw_failure(raw_path: str | PathLike[str], exc: Exception) -> str:
+def _describe_libraw_failure(exc: Exception) -> str:
     """Build a user-facing message for a RAW file LibRaw failed to decode."""
     detail = exc.args[0] if exc.args else exc
     if isinstance(detail, bytes):
         detail = detail.decode("utf-8", errors="replace")
-    message = f"LibRaw could not decode this file: {detail}"
-
-    if _dng_uses_jpeg_xl(raw_path):
-        message += (
-            "\n\nThis DNG stores its image data with JPEG XL compression (DNG 1.7), "
-            "which LibRaw cannot decode. iPhone ProRAW files use it when the camera's "
-            "ProRAW format is set to one of the JPEG XL options. Re-export the file as "
-            "a DNG without JPEG XL compression (for example with Adobe DNG Converter), "
-            'or shoot with the "JPEG Lossless (Most Compatible)" ProRAW format.'
-        )
-
-    return message
+    return f"LibRaw could not decode this file: {detail}"
 
 
 def _read_exif_metadata(raw_path: str | PathLike[str]) -> ExifData:
@@ -443,6 +435,10 @@ def load_and_process_raw_file(
     metadata; the other white-balance modes use LibRaw's daylight-balanced base
     output and colour-science chromatic adaptation in linear ACES RGB.
 
+    DNG files that store their image data as JPEG XL, such as iPhone ProRAW,
+    cannot be decoded by LibRaw. They are decoded by ``load_jpeg_xl_dng``
+    instead, which reproduces LibRaw's colour handling for these files.
+
     Parameters
     ----------
     raw_path
@@ -472,12 +468,14 @@ def load_and_process_raw_file(
         RGB image as ``float32`` in the requested output colourspace.
     """
 
+    params, postprocess_adaptation, tint_multiplier = _postprocess_params(white_balance, temperature, tint)
     try:
         with rawpy.imread(str(raw_path)) as raw:
-            params, postprocess_adaptation, tint_multiplier = _postprocess_params(white_balance, temperature, tint)
             rgb = raw.postprocess(**params).astype(np.float32) / np.float32(65535.0)
     except rawpy.LibRawError as exc:
-        raise ValueError(_describe_libraw_failure(raw_path, exc)) from exc
+        if not _dng_uses_jpeg_xl(raw_path):
+            raise ValueError(_describe_libraw_failure(exc)) from exc
+        rgb = load_jpeg_xl_dng(raw_path, use_camera_wb=bool(params.get('use_camera_wb', False)))
 
     if lens_correction:
         exif_metadata = _read_exif_metadata(raw_path)

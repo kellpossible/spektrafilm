@@ -316,7 +316,7 @@ def test_dng_uses_jpeg_xl_is_false_for_unreadable_files(tmp_path):
     assert raw_file_processor._dng_uses_jpeg_xl(tmp_path / 'missing.dng') is False
 
 
-def test_process_raw_file_reports_libraw_failures_as_value_error(monkeypatch, tmp_path):
+def _stub_failing_raw_reader(monkeypatch) -> None:
     class LibRawError(Exception):
         pass
 
@@ -339,11 +339,52 @@ def test_process_raw_file_reports_libraw_failures_as_value_error(monkeypatch, tm
             LibRawError=LibRawError,
         ),
     )
+
+
+def test_process_raw_file_reports_libraw_failures_as_value_error(monkeypatch, tmp_path):
+    _stub_failing_raw_reader(monkeypatch)
     path = tmp_path / 'example.dng'
-    _write_tiff_with_sub_ifd_compression(path, 52546)
+    _write_tiff_with_sub_ifd_compression(path, 7)
 
     with pytest.raises(ValueError, match='Unsupported file format or not RAW file') as exc_info:
         raw_file_processor.load_and_process_raw_file(path, white_balance='as_shot')
 
-    assert 'JPEG XL' in str(exc_info.value)
     assert "b'" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ('white_balance', 'expected_use_camera_wb', 'expected_scale'),
+    [
+        ('as_shot', True, np.array([1.0, 1.0, 1.0], dtype=np.float32)),
+        ('daylight', False, np.array([1.0, 1.0, 1.0], dtype=np.float32)),
+        ((6504.0, 0.5), False, np.array([1.0, 0.5, 1.0], dtype=np.float32)),
+    ],
+    ids=['as-shot', 'daylight', 'custom-tint'],
+)
+def test_process_raw_file_falls_back_to_jpeg_xl_dng_decoder(
+    monkeypatch,
+    tmp_path,
+    white_balance,
+    expected_use_camera_wb,
+    expected_scale,
+):
+    _stub_failing_raw_reader(monkeypatch)
+    path = tmp_path / 'example.dng'
+    _write_tiff_with_sub_ifd_compression(path, 52546)
+    decoded = np.full((2, 3, 3), 0.25, dtype=np.float32)
+    calls = []
+
+    def fake_load_jpeg_xl_dng(raw_path, *, use_camera_wb):
+        calls.append((raw_path, use_camera_wb))
+        return decoded
+
+    monkeypatch.setattr(raw_file_processor, 'load_jpeg_xl_dng', fake_load_jpeg_xl_dng)
+
+    result = raw_file_processor.load_and_process_raw_file(
+        path,
+        white_balance=white_balance,
+        output_colorspace='ACES2065-1',
+    )
+
+    assert calls == [(path, expected_use_camera_wb)]
+    np.testing.assert_allclose(result, decoded * expected_scale)

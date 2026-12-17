@@ -32,6 +32,8 @@ dependencies = [
     "lensfunpy~=1.18.0",
     "PyYAML~=6.0",
     "pyconify~=0.2.1",
+    "imagecodecs>=2026.11.11",
+    "tifffile>=2026.4.11",
 ]
 
 [project.optional-dependencies]

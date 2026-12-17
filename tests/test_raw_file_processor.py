@@ -277,3 +277,73 @@ def test_process_raw_file_lens_info_reporting(
 
     np.testing.assert_allclose(result, raw_image.astype(np.float32) / 65535.0)
     assert lens_info_out == expected_lens_info
+
+
+def _write_tiff_with_sub_ifd_compression(path, compression: int, byte_order: str = '>') -> None:
+    import struct
+
+    def ifd(entries, next_offset=0):
+        body = struct.pack(byte_order + 'H', len(entries))
+        for tag, field_type, count, value in entries:
+            fmt = 'HHIHxx' if field_type == 3 else 'HHII'
+            body += struct.pack(byte_order + fmt, tag, field_type, count, value)
+        return body + struct.pack(byte_order + 'I', next_offset)
+
+    header = (b'MM' if byte_order == '>' else b'II') + struct.pack(byte_order + 'HI', 42, 8)
+    sub_ifd_offset = 8 + 2 + 12 * 2 + 4
+    main_ifd = ifd([(259, 3, 1, 7), (330, 4, 1, sub_ifd_offset)])
+    sub_ifd = ifd([(259, 3, 1, compression)])
+    path.write_bytes(header + main_ifd + sub_ifd)
+
+
+@pytest.mark.parametrize('byte_order', ['>', '<'])
+@pytest.mark.parametrize(('compression', 'expected'), [(52546, True), (7, False)])
+def test_dng_uses_jpeg_xl_inspects_sub_ifds(tmp_path, byte_order, compression, expected):
+    path = tmp_path / 'example.dng'
+    _write_tiff_with_sub_ifd_compression(path, compression, byte_order)
+
+    assert raw_file_processor._dng_uses_jpeg_xl(path) is expected
+
+
+def test_dng_uses_jpeg_xl_is_false_for_unreadable_files(tmp_path):
+    truncated = tmp_path / 'truncated.dng'
+    truncated.write_bytes(b'MM\x00*\x00\x00')
+    not_tiff = tmp_path / 'not_tiff.raf'
+    not_tiff.write_bytes(b'FUJIFILMCCD-RAW ')
+
+    assert raw_file_processor._dng_uses_jpeg_xl(truncated) is False
+    assert raw_file_processor._dng_uses_jpeg_xl(not_tiff) is False
+    assert raw_file_processor._dng_uses_jpeg_xl(tmp_path / 'missing.dng') is False
+
+
+def test_process_raw_file_reports_libraw_failures_as_value_error(monkeypatch, tmp_path):
+    class LibRawError(Exception):
+        pass
+
+    class Reader:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return False
+
+        def postprocess(self, **_kwargs):
+            raise LibRawError(b'Unsupported file format or not RAW file')
+
+    monkeypatch.setattr(
+        raw_file_processor,
+        'rawpy',
+        SimpleNamespace(
+            imread=lambda path: Reader(),
+            ColorSpace=SimpleNamespace(ACES='ACES'),
+            LibRawError=LibRawError,
+        ),
+    )
+    path = tmp_path / 'example.dng'
+    _write_tiff_with_sub_ifd_compression(path, 52546)
+
+    with pytest.raises(ValueError, match='Unsupported file format or not RAW file') as exc_info:
+        raw_file_processor.load_and_process_raw_file(path, white_balance='as_shot')
+
+    assert 'JPEG XL' in str(exc_info.value)
+    assert "b'" not in str(exc_info.value)

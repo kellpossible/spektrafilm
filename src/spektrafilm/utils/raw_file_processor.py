@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import struct
 from dataclasses import dataclass
 from os import PathLike
 
@@ -128,6 +129,71 @@ def _postprocess_params(
         set_colour_science_adjustment(custom_temperature, custom_tint)
 
     return params, postprocess_adaptation, tint_multiplier
+
+
+_TIFF_TAG_COMPRESSION = 259
+_TIFF_TAG_SUB_IFDS = 330
+_TIFF_COMPRESSION_JPEG_XL = 52546
+
+
+def _dng_uses_jpeg_xl(raw_path: str | PathLike[str]) -> bool:
+    """Return whether any image in a TIFF/DNG container is JPEG XL compressed.
+
+    DNG 1.7 files such as iPhone ProRAW captures saved in a "JPEG XL" format
+    store their raw tiles with compression ``52546``, which the LibRaw build
+    bundled with ``rawpy`` cannot decode. Only the main IFD chain and its
+    SubIFDs are inspected; unreadable or non-TIFF files return ``False``.
+    """
+    try:
+        with open(str(raw_path), "rb") as f:
+            byte_order = {b"II": "<", b"MM": ">"}.get(f.read(2))
+            if byte_order is None:
+                return False
+
+            def read(offset: int, fmt: str) -> tuple:
+                f.seek(offset)
+                return struct.unpack(byte_order + fmt, f.read(struct.calcsize(fmt)))
+
+            pending = list(read(4, "I"))
+            seen: set[int] = set()
+            while pending and len(seen) < 32:
+                offset = pending.pop()
+                if offset == 0 or offset in seen:
+                    continue
+                seen.add(offset)
+                (entry_count,) = read(offset, "H")
+                for index in range(entry_count):
+                    entry_offset = offset + 2 + 12 * index
+                    tag, field_type, count = read(entry_offset, "HHI")
+                    if tag == _TIFF_TAG_COMPRESSION and field_type == 3:
+                        if read(entry_offset + 8, "H")[0] == _TIFF_COMPRESSION_JPEG_XL:
+                            return True
+                    elif tag == _TIFF_TAG_SUB_IFDS and field_type in (4, 13):
+                        values_offset = entry_offset + 8 if count == 1 else read(entry_offset + 8, "I")[0]
+                        pending.extend(read(values_offset, f"{min(count, 16)}I"))
+                pending.extend(read(offset + 2 + 12 * entry_count, "I"))
+    except (OSError, struct.error):
+        return False
+    return False
+
+
+def _describe_libraw_failure(raw_path: str | PathLike[str], exc: Exception) -> str:
+    """Build a user-facing message for a RAW file LibRaw failed to decode."""
+    detail = exc.args[0] if exc.args else exc
+    if isinstance(detail, bytes):
+        detail = detail.decode("utf-8", errors="replace")
+    message = f"LibRaw could not decode this file: {detail}"
+
+    if _dng_uses_jpeg_xl(raw_path):
+        message += (
+            "\n\nThis DNG stores its image data with JPEG XL compression (DNG 1.7), "
+            "which LibRaw cannot decode. iPhone ProRAW files use it when the camera's "
+            "ProRAW format is set to one of the JPEG XL options. Re-export the file as "
+            "a DNG without JPEG XL compression (for example with Adobe DNG Converter), "
+            'or shoot with the "JPEG Lossless (Most Compatible)" ProRAW format.'
+        )
+
+    return message
 
 
 def _read_exif_metadata(raw_path: str | PathLike[str]) -> ExifData:
@@ -406,9 +472,12 @@ def load_and_process_raw_file(
         RGB image as ``float32`` in the requested output colourspace.
     """
 
-    with rawpy.imread(str(raw_path)) as raw:
-        params, postprocess_adaptation, tint_multiplier = _postprocess_params(white_balance, temperature, tint)
-        rgb = raw.postprocess(**params).astype(np.float32) / np.float32(65535.0)
+    try:
+        with rawpy.imread(str(raw_path)) as raw:
+            params, postprocess_adaptation, tint_multiplier = _postprocess_params(white_balance, temperature, tint)
+            rgb = raw.postprocess(**params).astype(np.float32) / np.float32(65535.0)
+    except rawpy.LibRawError as exc:
+        raise ValueError(_describe_libraw_failure(raw_path, exc)) from exc
 
     if lens_correction:
         exif_metadata = _read_exif_metadata(raw_path)

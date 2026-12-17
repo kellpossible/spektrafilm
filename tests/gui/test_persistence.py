@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from spektrafilm_gui import state as state_module
 from spektrafilm_gui.persistence import (
     clear_saved_default_gui_state,
     gui_state_from_dict,
@@ -117,13 +119,29 @@ def test_gui_state_round_trip_preserves_saving_format_options() -> None:
     assert restored.simulation.saving_quality == 80
 
 
-def test_gui_state_saved_before_gpu_acceleration_existed_loads_with_it_disabled() -> None:
+@pytest.mark.parametrize(('platform', 'expected'), [('darwin', True), ('linux', False)])
+def test_gui_state_saved_before_gpu_acceleration_existed_loads_with_the_platform_default(
+    monkeypatch,
+    platform: str,
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(state_module, 'sys', SimpleNamespace(platform=platform))
     data = gui_state_to_dict(PROJECT_DEFAULT_GUI_STATE)
     del data['display']['gpu_acceleration']
 
     restored = gui_state_from_dict(data)
 
-    assert restored.display.gpu_acceleration is False
+    assert restored.display.gpu_acceleration is expected
+
+
+@pytest.mark.parametrize('saved', [True, False])
+def test_gui_state_keeps_a_saved_gpu_acceleration_choice_on_every_platform(monkeypatch, saved: bool) -> None:
+    data = gui_state_to_dict(PROJECT_DEFAULT_GUI_STATE)
+    data['display']['gpu_acceleration'] = saved
+
+    for platform in ('darwin', 'linux'):
+        monkeypatch.setattr(state_module, 'sys', SimpleNamespace(platform=platform))
+        assert gui_state_from_dict(data).display.gpu_acceleration is saved
 
 
 def test_gui_state_round_trip_preserves_gpu_acceleration() -> None:

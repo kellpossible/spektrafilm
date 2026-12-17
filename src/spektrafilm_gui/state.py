@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, is_dataclass, replace
+import sys
+from dataclasses import dataclass, field, is_dataclass, replace
 from typing import TypeVar
 
 from spektrafilm.model.stocks import FilmStocks, PrintPapers
@@ -9,6 +10,14 @@ from spektrafilm.runtime.params_schema import RuntimePhotoParams
 
 
 StateSection = TypeVar('StateSection')
+
+
+def gpu_acceleration_by_default() -> bool:
+    """Whether the GUI computes on the GPU unless told otherwise.
+
+    The GPU backend uses Metal, which every supported Mac has.
+    """
+    return sys.platform == 'darwin'
 
 
 @dataclass(slots=True)
@@ -127,7 +136,7 @@ class DisplayState:
     white_padding: float
     preview_max_size: int
     output_interpolation: str = 'spline36'
-    gpu_acceleration: bool = False
+    gpu_acceleration: bool = field(default_factory=gpu_acceleration_by_default)
 
 
 @dataclass(slots=True)
@@ -280,7 +289,10 @@ def digest_after_selection(params: RuntimePhotoParams) -> RuntimePhotoParams:
 
 def build_default_gui_state(*, film_stock: str, print_paper: str) -> GuiState:
     params = digest_after_selection(init_params(film_profile=film_stock, print_profile=print_paper))
-    return gui_state_from_params(params, film_stock=film_stock, print_paper=print_paper)
+    state = gui_state_from_params(params, film_stock=film_stock, print_paper=print_paper)
+    # The runtime defaults to the CPU; the GUI prefers the GPU where there is one.
+    state.display.gpu_acceleration = gpu_acceleration_by_default()
+    return state
 
 
 DEFAULT_FILM_STOCK = FilmStocks.kodak_gold_200.value

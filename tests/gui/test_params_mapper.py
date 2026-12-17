@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from spektrafilm.model.illuminants import Illuminants
 from spektrafilm.model.stocks import FilmStocks, PrintPapers
@@ -103,11 +104,28 @@ def test_build_params_uses_preview_tuned_lut_settings() -> None:
 
 def test_build_params_maps_gpu_acceleration_to_compute_backend() -> None:
     state = make_state()
-    assert state.display.gpu_acceleration is False
+
+    state.display.gpu_acceleration = False
     assert build_params_from_state(state).settings.compute_backend == 'cpu'
 
     state.display.gpu_acceleration = True
     assert build_params_from_state(state).settings.compute_backend == 'metal'
+
+
+@pytest.mark.parametrize(('platform', 'expected'), [('darwin', True), ('linux', False), ('win32', False)])
+def test_default_gui_state_enables_gpu_acceleration_only_on_macos(monkeypatch, platform: str, expected: bool) -> None:
+    monkeypatch.setattr(state_module, 'sys', SimpleNamespace(platform=platform))
+
+    state = build_default_gui_state(film_stock=DEFAULT_FILM_STOCK, print_paper=DEFAULT_PRINT_PAPER)
+
+    assert state.display.gpu_acceleration is expected
+    assert build_params_from_state(state).settings.compute_backend == ('metal' if expected else 'cpu')
+
+
+def test_runtime_params_still_default_to_the_cpu() -> None:
+    params = state_module.init_params(film_profile=DEFAULT_FILM_STOCK, print_profile=DEFAULT_PRINT_PAPER)
+
+    assert params.settings.compute_backend == 'cpu'
 
 
 def test_gui_state_from_params_reads_gpu_acceleration_from_compute_backend() -> None:
@@ -163,9 +181,11 @@ def test_build_default_gui_state_applies_selection_defaults(monkeypatch) -> None
         captured['digest_input'] = params
         return digested_params
 
+    gui_state = SimpleNamespace(display=SimpleNamespace(gpu_acceleration=None))
+
     def fake_gui_state_from_params(params, *, film_stock, print_paper):
         captured['gui_args'] = (params, film_stock, print_paper)
-        return 'gui-state'
+        return gui_state
 
     monkeypatch.setattr(state_module, 'init_params', fake_init_params)
     monkeypatch.setattr(state_module, 'digest_after_selection', fake_digest_after_selection)
@@ -176,7 +196,8 @@ def test_build_default_gui_state_applies_selection_defaults(monkeypatch) -> None
         print_paper='print-paper',
     )
 
-    assert state == 'gui-state'
+    assert state is gui_state
+    assert state.display.gpu_acceleration is state_module.gpu_acceleration_by_default()
     assert captured['init_args'] == ('film-stock', 'print-paper')
     assert captured['digest_input'] is raw_params
     assert captured['gui_args'] == (digested_params, 'film-stock', 'print-paper')

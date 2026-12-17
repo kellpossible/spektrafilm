@@ -404,6 +404,7 @@ def test_display_section_offers_gpu_acceleration_only_on_macos(monkeypatch) -> N
     section.set_state(state_module.PROJECT_DEFAULT_GUI_STATE.display)
 
     assert section.gpu_acceleration.isEnabled() is True
+    section.gpu_acceleration.value = False
     assert section.get_state().gpu_acceleration is False
     section.gpu_acceleration.value = True
     assert section.get_state().gpu_acceleration is True

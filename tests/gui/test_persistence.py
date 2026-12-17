@@ -95,6 +95,28 @@ def test_gui_state_from_dict_uses_default_for_missing_optional_display_field() -
     assert restored.display.output_interpolation == 'spline36'
 
 
+def test_gui_state_saved_before_saving_format_options_existed_loads_with_their_defaults() -> None:
+    data = gui_state_to_dict(PROJECT_DEFAULT_GUI_STATE)
+    del data['simulation']['saving_bit_depth']
+    del data['simulation']['saving_quality']
+
+    restored = gui_state_from_dict(data)
+
+    assert restored.simulation.saving_bit_depth == '8 bit'
+    assert restored.simulation.saving_quality == 98
+
+
+def test_gui_state_round_trip_preserves_saving_format_options() -> None:
+    state = gui_state_from_dict(gui_state_to_dict(PROJECT_DEFAULT_GUI_STATE))
+    state.simulation.saving_bit_depth = '16 bit'
+    state.simulation.saving_quality = 80
+
+    restored = gui_state_from_dict(gui_state_to_dict(state))
+
+    assert restored.simulation.saving_bit_depth == '16 bit'
+    assert restored.simulation.saving_quality == 80
+
+
 def test_gui_state_saved_before_gpu_acceleration_existed_loads_with_it_disabled() -> None:
     data = gui_state_to_dict(PROJECT_DEFAULT_GUI_STATE)
     del data['display']['gpu_acceleration']

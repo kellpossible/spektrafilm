@@ -462,6 +462,9 @@ def test_connect_auto_preview_signals_covers_hidden_linked_controls_and_footer_t
     assert widgets.display.output_interpolation.currentTextChanged.connected == []
     assert widgets.display.preview_max_size.valueChanged.connected == []
     assert widgets.simulation.output_color_space.currentTextChanged.connected == [controller.request_auto_preview]
+    # How the file is encoded never changes the preview.
+    assert widgets.simulation.saving_bit_depth.currentTextChanged.connected == []
+    assert widgets.simulation.saving_quality.valueChanged.connected == []
     assert widgets.simulation.bottom_auto_preview.toggled.connected == [controller.request_auto_preview]
     assert widgets.simulation.bottom_scan_film.toggled.connected == [controller.request_auto_preview]
     assert widgets.simulation.bottom_scan_for_print.toggled.connected == [controller.request_auto_preview]

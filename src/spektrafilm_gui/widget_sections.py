@@ -617,6 +617,8 @@ class SimulationSection(DataclassSection):
                 'output_color_space',
                 'saving_color_space',
                 'saving_cctf_encoding',
+                'saving_bit_depth',
+                'saving_quality',
             },
         )
 
@@ -745,6 +747,8 @@ class OutputSection(QWidget):
                     _spec_row('simulation', 'output_color_space', simulation_section.output_color_space),
                     _spec_row('simulation', 'saving_color_space', simulation_section.saving_color_space),
                     _spec_row('simulation', 'saving_cctf_encoding', simulation_section.saving_cctf_encoding),
+                    _spec_row('simulation', 'saving_bit_depth', simulation_section.saving_bit_depth),
+                    _spec_row('simulation', 'saving_quality', simulation_section.saving_quality),
                 ],
                 expanded=False,
             ),

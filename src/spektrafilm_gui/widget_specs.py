@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from spektrafilm_gui.options import AutoExposureMethods, NapariInterpolationModes, RGBColorSpaces, RGBtoRAWMethod, RawWhiteBalance
+from spektrafilm_gui.options import AutoExposureMethods, NapariInterpolationModes, RGBColorSpaces, RGBtoRAWMethod, RawWhiteBalance, SavingBitDepths
 from spektrafilm.model.illuminants import Illuminants
 from spektrafilm.model.stocks import FilmStocks, PrintPapers
 
@@ -43,6 +43,7 @@ GUI_SECTION_ENUMS: dict[str, dict[str, type[Enum]]] = {
         "print_illuminant": Illuminants,
         "output_color_space": RGBColorSpaces,
         "saving_color_space": RGBColorSpaces,
+        "saving_bit_depth": SavingBitDepths,
     },
 }
 
@@ -153,6 +154,17 @@ GUI_WIDGET_SPECS = {
         "saving_cctf_encoding": WidgetSpec(
             label="Saving CCTF encoding",
             tooltip="Add or not the CCTF to the saved image file",
+        ),
+        "saving_bit_depth": WidgetSpec(
+            label="Saving bit depth",
+            tooltip="Bits per channel of the saved image file. A format that cannot store this depth uses the nearest it can: JPEG is always 8 bit, PNG is 8 or 16 bit, TIFF and JPEG XL are 8, 16 or 32 bit float, EXR is 16 or 32 bit float.",
+        ),
+        "saving_quality": WidgetSpec(
+            label="Saving quality",
+            tooltip="Compression quality of saved JPEG and JPEG XL files, from 1 to 100. JPEG XL is lossless at 100. Other formats are always lossless.",
+            min_value=1,
+            max_value=100,
+            step=1,
         ),
         "auto_preview": WidgetSpec(label="Auto preview", tooltip="trigger the preview after every change of gui parameters, use mouse scrollwheel on parameters field, read preview tooltip for details"),
         "scan_film": WidgetSpec(label="Scan film", tooltip="Show a scan of the negative instead of the print"),

@@ -1,4 +1,7 @@
+import struct
+
 import exiv2
+import imagecodecs
 import numpy as np
 import OpenImageIO as oiio
 import pytest
@@ -6,7 +9,7 @@ import tifffile
 
 from spektrafilm.utils import image_metadata
 from spektrafilm.utils.image_metadata import FilmProcess, OutputMetadata, save_image_with_metadata
-from spektrafilm.utils.io import save_image_oiio
+from spektrafilm.utils.io import apply_orientation, save_image, save_image_oiio
 
 _IMAGE = np.full((4, 6, 3), 0.5)
 _PROCESS = FilmProcess(film_stock='kodak_gold_200', print_paper='kodak_supra_endura')
@@ -89,7 +92,7 @@ def _exr_attributes(path) -> dict[str, object]:
         image_input.close()
 
 
-@pytest.mark.parametrize('extension', ['jpeg', 'jpg', 'png'])
+@pytest.mark.parametrize('extension', ['jpeg', 'jpg', 'png', 'tif', 'tiff'])
 def test_source_metadata_is_carried_into_the_saved_image(tmp_path, extension):
     source = tmp_path / 'source.jpg'
     _write_source_jpeg(source)
@@ -285,7 +288,232 @@ def test_exr_header_carries_source_metadata_and_film_process(tmp_path):
     assert not any(name.startswith('jpeg:') for name in attributes)
 
 
-@pytest.mark.parametrize('extension', ['jpeg', 'png', 'exr'])
+def _gradient_image(height: int = 4, width: int = 6) -> np.ndarray:
+    rows, columns = np.mgrid[0:height, 0:width]
+    return np.stack([columns / width, rows / height, np.full((height, width), 0.5)], axis=-1)
+
+
+def test_jpeg_xl_carries_exif_and_xmp_and_reports_the_iptc_it_cannot_store(tmp_path):
+    source = tmp_path / 'source.jpg'
+    _write_source_jpeg(source)
+    output = tmp_path / 'output.jxl'
+
+    warnings = save_image_with_metadata(
+        str(output),
+        _IMAGE,
+        OutputMetadata(source_path=str(source), source_is_oriented=True, process=_PROCESS),
+    )
+
+    assert warnings == ['IPTC metadata not written: JPEG XL files cannot store it']
+    saved = _read(output)
+    assert _exif(saved, 'Exif.Image.Make') == 'Test Maker'
+    assert _exif(saved, 'Exif.Photo.DateTimeOriginal') == '2026:12:03 09:22:28'
+    assert _exif(saved, 'Exif.Photo.ExposureTime') == '1/250'
+    assert _exif(saved, 'Exif.GPSInfo.GPSLatitude') == '41/1 1/1 13/1'
+    assert _exif(saved, 'Exif.Image.Software') == image_metadata.software_name()
+    assert _exif(saved, 'Exif.Photo.PixelXDimension') == '6'
+    assert _exif(saved, 'Exif.Photo.PixelYDimension') == '4'
+    assert exiv2.ExifThumb(saved.exifData()).mimeType() == ''
+    xmp = _xmp(saved)
+    assert xmp['Xmp.xmp.Rating'] == '4'
+    assert 'Copyright Test Photographer' in xmp['Xmp.dc.rights']
+    assert xmp['Xmp.spektrafilm.FilmStock'] == 'kodak_gold_200'
+    assert xmp['Xmp.spektrafilm.PrintPaper'] == 'kodak_supra_endura'
+    assert 'Xmp.crs.Exposure2012' not in xmp
+    assert list(saved.iptcData()) == []
+
+
+def _container_boxes(path) -> list[tuple[bytes, bytes]]:
+    """Split a JPEG XL container into its ``(type, payload)`` boxes."""
+    data = path.read_bytes()
+    boxes = []
+    position = 0
+    while position < len(data):
+        size, box_type = struct.unpack_from('>I4s', data, position)
+        assert size >= 8 and position + size <= len(data)
+        boxes.append((box_type, data[position + 8:position + size]))
+        position += size
+    return boxes
+
+
+def test_jpeg_xl_metadata_is_stored_in_well_formed_container_boxes(tmp_path):
+    source = tmp_path / 'source.jpg'
+    _write_source_jpeg(source)
+    output = tmp_path / 'output.jxl'
+
+    save_image_with_metadata(str(output), _IMAGE, OutputMetadata(source_path=str(source), process=_PROCESS))
+
+    boxes = _container_boxes(output)
+    box_types = [box_type for box_type, _payload in boxes]
+    assert box_types[:2] == [b'JXL ', b'ftyp']
+    assert box_types[-2:] == [b'Exif', b'xml ']
+    payloads = dict(boxes)
+    # The Exif box holds the offset of the TIFF header, then the TIFF structure.
+    # Readers that follow the standard, such as macOS, find nothing without it.
+    assert payloads[b'Exif'][:4] == b'\x00\x00\x00\x00'
+    assert payloads[b'Exif'][4:8] in (b'II*\x00', b'MM\x00*')
+    assert payloads[b'xml '].startswith(b'<?xpacket')
+    assert b'kodak_gold_200' in payloads[b'xml ']
+
+
+def test_jpeg_xl_metadata_leaves_the_image_decodable_and_unchanged(tmp_path):
+    source = tmp_path / 'source.jpg'
+    _write_source_jpeg(source)
+    image = _gradient_image()
+    with_metadata = tmp_path / 'with_metadata.jxl'
+    without_metadata = tmp_path / 'without_metadata.jxl'
+
+    save_image_with_metadata(
+        str(with_metadata),
+        image,
+        OutputMetadata(source_path=str(source), source_is_oriented=True, process=_PROCESS),
+        bit_depth=16,
+    )
+    save_image(str(without_metadata), image, bit_depth=16)
+
+    assert with_metadata.stat().st_size > without_metadata.stat().st_size
+    decoded = imagecodecs.jpegxl_decode(with_metadata.read_bytes())
+    np.testing.assert_array_equal(decoded, imagecodecs.jpegxl_decode(without_metadata.read_bytes()))
+    np.testing.assert_array_equal(decoded, np.round(image * 65535))
+
+
+def test_jpeg_xl_without_any_metadata_to_record_is_a_plain_image(tmp_path):
+    output = tmp_path / 'output.jxl'
+
+    warnings = save_image_with_metadata(str(output), _IMAGE, OutputMetadata())
+
+    assert warnings == []
+    assert _exif(_read(output), 'Exif.Image.Software') == image_metadata.software_name()
+    assert imagecodecs.jpegxl_decode(output.read_bytes()).shape == (4, 6, 3)
+
+
+@pytest.mark.parametrize('orientation', [2, 3, 4, 5, 6, 7, 8])
+def test_jpeg_xl_turns_the_pixels_instead_of_keeping_an_orientation_flag(tmp_path, orientation):
+    # Viewers ignore the Exif orientation of a JPEG XL file.
+    source = tmp_path / 'source.jpg'
+    _write_source_jpeg(source)
+    flagged = exiv2.ImageFactory.open(str(source))
+    flagged.readMetadata()
+    flagged.exifData()['Exif.Image.Orientation'] = orientation
+    flagged.xmpData()['Xmp.tiff.Orientation'] = str(orientation)
+    flagged.writeMetadata()
+    del flagged
+    image = _gradient_image()
+    output = tmp_path / 'output.jxl'
+
+    save_image_with_metadata(str(output), image, OutputMetadata(source_path=str(source)), bit_depth=16)
+
+    upright = apply_orientation(image, orientation)
+    np.testing.assert_array_equal(imagecodecs.jpegxl_decode(output.read_bytes()), np.round(upright * 65535))
+    saved = _read(output)
+    assert _exif(saved, 'Exif.Image.Orientation') == '1'
+    assert _xmp(saved)['Xmp.tiff.Orientation'] == '1'
+    assert _exif(saved, 'Exif.Photo.PixelXDimension') == str(upright.shape[1])
+    assert _exif(saved, 'Exif.Photo.PixelYDimension') == str(upright.shape[0])
+
+
+def test_jpeg_xl_keeps_pixels_that_were_already_turned_upright(tmp_path):
+    source = tmp_path / 'source.jpg'
+    _write_source_jpeg(source)
+    image = _gradient_image()
+    output = tmp_path / 'output.jxl'
+
+    save_image_with_metadata(
+        str(output),
+        image,
+        OutputMetadata(source_path=str(source), source_is_oriented=True),
+        bit_depth=16,
+    )
+
+    np.testing.assert_array_equal(imagecodecs.jpegxl_decode(output.read_bytes()), np.round(image * 65535))
+    assert _exif(_read(output), 'Exif.Image.Orientation') == '1'
+
+
+@pytest.mark.parametrize(
+    ('color_space', 'expected_warnings'),
+    [
+        ('sRGB', []),
+        ('Display P3', []),
+        ('ProPhoto RGB', ['JPEG XL files cannot name the ProPhoto RGB colour space: tagged as sRGB']),
+    ],
+)
+def test_jpeg_xl_warns_about_colour_spaces_it_cannot_name(tmp_path, color_space, expected_warnings):
+    warnings = save_image_with_metadata(
+        str(tmp_path / 'output.jxl'),
+        _IMAGE,
+        OutputMetadata(color_space=color_space, process=_PROCESS),
+    )
+
+    assert warnings == expected_warnings
+
+
+@pytest.mark.parametrize(
+    ('extension', 'bit_depth', 'expected_type'),
+    [
+        ('png', 16, 'uint16'),
+        ('tif', 16, 'uint16'),
+        ('tif', 32, 'float'),
+        ('exr', 16, 'half'),
+        ('jpeg', 16, 'uint8'),
+    ],
+)
+def test_bit_depth_is_applied_and_survives_writing_the_metadata(tmp_path, extension, bit_depth, expected_type):
+    source = tmp_path / 'source.jpg'
+    _write_source_jpeg(source)
+    image = _gradient_image()
+    output = tmp_path / f'output.{extension}'
+
+    save_image_with_metadata(
+        str(output),
+        image,
+        OutputMetadata(source_path=str(source), process=_PROCESS),
+        bit_depth=bit_depth,
+    )
+
+    image_input = oiio.ImageInput.open(str(output))
+    try:
+        spec = image_input.spec()
+        pixels = image_input.read_image(spec.format)
+    finally:
+        image_input.close()
+    assert str(spec.format) == expected_type
+    assert (spec.width, spec.height) == (6, 4)
+    if extension != 'jpeg':
+        scale = 65535 if expected_type == 'uint16' else 1
+        np.testing.assert_allclose(pixels / scale, image, atol=1e-3)
+
+
+def test_quality_is_passed_to_the_image_writer(tmp_path):
+    image = _gradient_image(32, 48)
+    sizes = {}
+    for quality in (30, 95):
+        output = tmp_path / f'quality_{quality}.jpeg'
+        save_image_with_metadata(str(output), image, OutputMetadata(), quality=quality)
+        sizes[quality] = output.stat().st_size
+
+    assert sizes[30] < sizes[95]
+
+
+def test_colour_encoding_is_passed_to_the_image_writer(tmp_path):
+    captured = {}
+
+    def fake_save_image(filename, image_data, **options) -> None:
+        captured.update(options)
+        save_image(filename, image_data)
+
+    save_image_with_metadata(
+        str(tmp_path / 'output.jxl'),
+        _IMAGE,
+        OutputMetadata(color_space='Display P3', cctf_encoded=False),
+        save_image=fake_save_image,
+        bit_depth=16,
+        quality=90,
+    )
+
+    assert captured == {'bit_depth': 16, 'quality': 90, 'color_space': 'Display P3', 'cctf_encoded': False}
+
+
+@pytest.mark.parametrize('extension', ['jpeg', 'png', 'tif', 'exr', 'jxl'])
 def test_unreadable_source_still_saves_the_image_and_reports_a_warning(tmp_path, extension):
     source = tmp_path / 'not_an_image.dng'
     source.write_bytes(b'this is not an image')
@@ -305,7 +533,7 @@ def test_unreadable_source_still_saves_the_image_and_reports_a_warning(tmp_path,
         assert _xmp(_read(output))['Xmp.spektrafilm.FilmStock'] == 'kodak_gold_200'
 
 
-@pytest.mark.parametrize('extension', ['jpeg', 'exr'])
+@pytest.mark.parametrize('extension', ['jpeg', 'tif', 'exr', 'jxl'])
 def test_missing_exiv2_still_saves_the_image_and_reports_a_warning(monkeypatch, tmp_path, extension):
     monkeypatch.setattr(image_metadata, '_load_exiv2', lambda: None)
     output = tmp_path / f'output.{extension}'

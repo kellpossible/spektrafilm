@@ -92,6 +92,14 @@ def save_dialog_dir(key: str, directory: str) -> None:
     QSettings('spektrafilm', 'spektrafilm').setValue(f'dialog_dirs/{key}', directory)
 
 
+def load_dialog_extension(key: str) -> str:
+    return QSettings('spektrafilm', 'spektrafilm').value(f'dialog_extensions/{key}', '')
+
+
+def save_dialog_extension(key: str, extension: str) -> None:
+    QSettings('spektrafilm', 'spektrafilm').setValue(f'dialog_extensions/{key}', extension)
+
+
 def _deserialize_value(annotation: Any, value: Any) -> Any:
     if is_dataclass(annotation):
         return _deserialize_dataclass(annotation, value)

@@ -19,13 +19,16 @@ from spektrafilm_gui.controller_layers import (
 from spektrafilm_gui.persistence import (
     clear_saved_default_gui_state,
     load_dialog_dir,
+    load_dialog_extension,
     load_gui_state_from_path,
     save_default_gui_state,
     save_dialog_dir,
+    save_dialog_extension,
     save_gui_state_to_path,
 )
 from spektrafilm_gui.state import PROJECT_DEFAULT_GUI_STATE, digest_after_selection, gui_state_from_params
 from spektrafilm_gui.napari_layout import dialog_parent, reset_viewer_camera, set_canvas_background, set_status
+from spektrafilm_gui.options import SavingBitDepths
 from spektrafilm_gui.params_mapper import build_params_from_state
 from spektrafilm_gui.state_bridge import apply_gui_state, collect_gui_state
 from spektrafilm_gui.widgets import WidgetBundle
@@ -35,6 +38,7 @@ OUTPUT_COLOR_SPACE_KEY = 'pipeline_output_color_space'
 OUTPUT_CCTF_ENCODING_KEY = 'pipeline_output_cctf_encoding'
 OUTPUT_DISPLAY_TRANSFORM_KEY = 'pipeline_use_display_transform'
 PROFILE_SYNC_FIELDS = profile_sync.PROFILE_SYNC_FIELDS
+OUTPUT_DIALOG_KEY = 'save_output'
 if TYPE_CHECKING:
     import napari
     from napari.layers import Image as NapariImageLayer
@@ -78,11 +82,11 @@ class _DirMemoryDialog:
     def __init__(self, key: str) -> None:
         self._key = key
 
-    def get_save_file_name(self, parent, title, filename, file_filter):
+    def get_save_file_name(self, parent, title, filename, file_filter, selected_filter=''):
         last_dir = load_dialog_dir(self._key)
         initial = Path(last_dir) / Path(filename).name if last_dir else Path(filename)
         initial = _next_available_path(initial)
-        path, fmt = QFileDialog.getSaveFileName(parent, title, str(initial), file_filter)
+        path, fmt = QFileDialog.getSaveFileName(parent, title, str(initial), file_filter, selected_filter)
         if path:
             save_dialog_dir(self._key, str(Path(path).parent))
         return path, fmt
@@ -134,11 +138,34 @@ def load_image_oiio(*args, **kwargs):
     return import_module('spektrafilm.utils.io').load_image_oiio(*args, **kwargs)
 
 
-def save_image_oiio(*args, **kwargs):
-    return import_module('spektrafilm.utils.io').save_image_oiio(*args, **kwargs)
+def save_image(*args, **kwargs):
+    return import_module('spektrafilm.utils.io').save_image(*args, **kwargs)
 
 
-def save_image_with_metadata(filepath, image_data, *, provenance, color_space, cctf_encoded, save_image):
+def output_formats():
+    return import_module('spektrafilm.utils.io').OUTPUT_FORMATS
+
+
+def describe_output(*args, **kwargs):
+    return import_module('spektrafilm.utils.io').describe_output(*args, **kwargs)
+
+
+def _file_filter(output_format) -> str:
+    patterns = ' '.join(f'*.{extension}' for extension in output_format.extensions)
+    return f'{output_format.name} ({patterns})'
+
+
+def save_image_with_metadata(
+    filepath,
+    image_data,
+    *,
+    provenance,
+    color_space,
+    cctf_encoded,
+    save_image,
+    bit_depth=None,
+    quality=None,
+):
     image_metadata = import_module('spektrafilm.utils.image_metadata')
     process = None
     if provenance.film_stock is not None:
@@ -150,7 +177,14 @@ def save_image_with_metadata(filepath, image_data, *, provenance, color_space, c
         cctf_encoded=cctf_encoded,
         process=process,
     )
-    return image_metadata.save_image_with_metadata(filepath, image_data, metadata, save_image=save_image)
+    return image_metadata.save_image_with_metadata(
+        filepath,
+        image_data,
+        metadata,
+        save_image=save_image,
+        bit_depth=bit_depth,
+        quality=quality,
+    )
 
 
 def load_and_process_raw_file(*args, **kwargs):
@@ -361,16 +395,7 @@ class GuiController:
             QMessageBox.warning(dialog_parent(self._viewer), 'Save output', 'Run a simulation before saving the output layer.')
             return
 
-        if self._current_input_path:
-            default_filename = Path(self._current_input_path).stem + '.jpeg'
-        else:
-            default_filename = 'output.png'
-        filepath, _ = _DirMemoryDialog('save_output').get_save_file_name(
-            dialog_parent(self._viewer),
-            'Save output image',
-            default_filename,
-            'Images (*.png *.jpg *.jpeg *.exr)',
-        )
+        filepath = self._ask_output_path()
         if not filepath:
             return
 
@@ -403,23 +428,75 @@ class GuiController:
                 apply_cctf_decoding=source_cctf_encoding,
                 apply_cctf_encoding=saving_cctf_encoding,
             )
+        bit_depth = SavingBitDepths(gui_state.simulation.saving_bit_depth).bits
+        quality = gui_state.simulation.saving_quality
         try:
+            # Formats store the nearest bit depth they can, so say what was written.
+            description = describe_output(filepath, bit_depth, quality)
             metadata_warnings = save_image_with_metadata(
                 filepath,
                 image_data,
                 provenance=self._output_provenance,
                 color_space=saving_color_space,
                 cctf_encoded=saving_cctf_encoding,
-                save_image=save_image_oiio,
+                save_image=save_image,
+                bit_depth=bit_depth,
+                quality=quality,
             )
         except (OSError, ValueError) as exc:
             QMessageBox.critical(dialog_parent(self._viewer), 'Save output', f'Failed to save output image.\n\n{exc}')
             return
 
-        status = f'Saved output image to {filepath}'
+        status = f'Saved output image to {filepath} as {description}'
         if metadata_warnings:
             status += f' ({"; ".join(metadata_warnings)})'
         set_status(self._viewer, status)
+
+    def _ask_output_path(self) -> str:
+        """Ask where to save the output. The file format follows the extension."""
+        formats = output_formats()
+        format_by_extension = {extension: output_format for output_format in formats for extension in output_format.extensions}
+
+        extension = load_dialog_extension(OUTPUT_DIALOG_KEY)
+        if extension not in format_by_extension:
+            extension = 'jpeg' if self._current_input_path else 'png'
+        offered_format = format_by_extension[extension]
+        stem = Path(self._current_input_path).stem if self._current_input_path else 'output'
+        # One filter per format, so that the dialog offers a choice of format.
+        filepath, selected_filter = _DirMemoryDialog(OUTPUT_DIALOG_KEY).get_save_file_name(
+            dialog_parent(self._viewer),
+            'Save output image',
+            f'{stem}.{extension}',
+            ';;'.join(_file_filter(output_format) for output_format in formats),
+            _file_filter(offered_format),
+        )
+        if not filepath:
+            return ''
+
+        # Dialogs differ in whether the file name follows the chosen format.
+        chosen_format = next(
+            (output_format for output_format in formats if _file_filter(output_format) == selected_filter),
+            offered_format,
+        )
+        path = Path(filepath)
+        saved_extension = path.suffix.lstrip('.').lower()
+        if not saved_extension:
+            path = Path(f'{filepath}.{chosen_format.extensions[0]}')
+        elif (
+            chosen_format is not offered_format
+            and saved_extension in format_by_extension
+            and saved_extension not in chosen_format.extensions
+        ):
+            # Another format was chosen but the name kept its extension.
+            path = path.with_suffix(f'.{chosen_format.extensions[0]}')
+        if path != Path(filepath):
+            # The dialog has not asked about replacing this file.
+            filepath = str(_next_available_path(path))
+            saved_extension = chosen_format.extensions[0]
+
+        if saved_extension in format_by_extension:
+            save_dialog_extension(OUTPUT_DIALOG_KEY, saved_extension)
+        return filepath
 
     def save_current_as_default(self) -> None:
         persistence_actions.save_current_as_default(

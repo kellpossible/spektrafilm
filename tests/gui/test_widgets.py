@@ -413,3 +413,38 @@ def test_display_section_offers_gpu_acceleration_only_on_macos(monkeypatch) -> N
 
     assert section.gpu_acceleration.isEnabled() is False
     assert 'only available on macOS' in section.gpu_acceleration.toolTip()
+
+
+def test_output_section_offers_saving_bit_depth_and_quality() -> None:
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from qtpy import QtWidgets
+
+    _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    simulation = widgets_module.SimulationSection()
+    simulation.set_state(state_module.PROJECT_DEFAULT_GUI_STATE.simulation)
+    output = widgets_module.OutputSection(simulation)
+
+    labels = [label.text() for label in output.findChildren(QtWidgets.QLabel)]
+    assert 'saving bit depth' in labels
+    assert 'saving quality' in labels
+    assert output.isAncestorOf(simulation.saving_bit_depth)
+    assert output.isAncestorOf(simulation.saving_quality)
+
+    bit_depth = simulation.saving_bit_depth
+    assert [bit_depth.itemText(index) for index in range(bit_depth.count())] == ['8 bit', '16 bit', '32 bit float']
+    assert simulation.get_state().saving_bit_depth == '8 bit'
+    bit_depth.value = '32 bit float'
+    assert simulation.get_state().saving_bit_depth == '32 bit float'
+
+    quality = simulation.saving_quality
+    assert (quality.minimum(), quality.maximum(), quality.value) == (1, 100, 98)
+    quality.value = 250
+    assert simulation.get_state().saving_quality == 100
+
+
+def test_saving_bit_depth_options_map_to_bits_per_channel() -> None:
+    from spektrafilm_gui.options import SavingBitDepths
+
+    assert [SavingBitDepths(option.value).bits for option in SavingBitDepths] == [8, 16, 32]
+    assert state_module.PROJECT_DEFAULT_GUI_STATE.simulation.saving_bit_depth in {option.value for option in SavingBitDepths}

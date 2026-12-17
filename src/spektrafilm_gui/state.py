@@ -116,6 +116,8 @@ class SimulationState:
     saving_cctf_encoding: bool
     auto_preview: bool
     scan_film: bool
+    saving_bit_depth: str = '8 bit'
+    saving_quality: int = 98
 
 
 @dataclass(slots=True)

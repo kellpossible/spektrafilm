@@ -13,6 +13,16 @@ class RGBColorSpaces(Enum):
     ACES2065_1 = "ACES2065-1"
 
 
+class SavingBitDepths(Enum):
+    bits_8 = "8 bit"
+    bits_16 = "16 bit"
+    bits_32_float = "32 bit float"
+
+    @property
+    def bits(self) -> int:
+        return int(self.value.split()[0])
+
+
 class RGBtoRAWMethod(Enum):
     hanatos2025 = "hanatos2025"
     mallett2019 = "mallett2019"

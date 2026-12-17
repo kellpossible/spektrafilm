@@ -5,9 +5,15 @@ made from (camera, lens, exposure, capture time, GPS, captions, ...) and gain a
 short record of the film process that was simulated.
 
 Metadata is read with ``exiv2``, which understands most raw formats, and
-written with it for JPEG and PNG. EXR cannot be written by ``exiv2``, so the
-same metadata is converted to OpenImageIO attributes and stored in the EXR
-header instead.
+written with it for JPEG, PNG and TIFF. ``exiv2`` cannot write the other
+formats:
+
+- for EXR the same metadata is converted to OpenImageIO attributes and stored
+  in the EXR header;
+- for JPEG XL the Exif and XMP blocks are stored as boxes of the file
+  container. IPTC has no place in a JPEG XL file and is left out. Viewers
+  ignore the Exif orientation of a JPEG XL file, so the pixels are rotated
+  instead when the source carries one.
 
 The copy is not verbatim. Tags that describe how the *source* pixels were
 stored no longer apply to a rendered image and are dropped or corrected:
@@ -21,6 +27,7 @@ as a warning instead.
 
 from __future__ import annotations
 
+import struct
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,7 +37,7 @@ from types import ModuleType
 
 import numpy as np
 
-from spektrafilm.utils.io import save_image_oiio
+from spektrafilm.utils.io import apply_orientation, jpeg_xl_color_encoding_is_exact, save_image as save_image_file
 
 XMP_NAMESPACE_URI = 'https://github.com/andreavolpato/spektrafilm/ns/1.0/'
 XMP_NAMESPACE_PREFIX = 'spektrafilm'
@@ -81,6 +88,12 @@ _DROPPED_XMP_PREFIXES = (
     'Xmp.GCamera.',
     'Xmp.apdi.',
 )
+
+_UPRIGHT = 1
+# Orientations that turn the image by a quarter, swapping width and height.
+_QUARTER_TURN_ORIENTATIONS = frozenset({5, 6, 7, 8})
+
+_JPEG_EXIF_HEADER = b'Exif\x00\x00'
 
 # Attributes OpenImageIO reports for the JPEG container used to convert
 # metadata for EXR, rather than for the metadata itself.
@@ -240,7 +253,7 @@ def _fill_metadata(exiv2: ModuleType, image, metadata: OutputMetadata, width: in
 
 
 def _embed_metadata(filename: str, metadata: OutputMetadata, width: int, height: int) -> list[str]:
-    """Write metadata into an already saved JPEG or PNG. Returns warnings."""
+    """Write metadata into an already saved JPEG, PNG or TIFF. Returns warnings."""
     exiv2 = _load_exiv2()
     if exiv2 is None:
         return ['metadata not written: the exiv2 package is not available']
@@ -310,25 +323,134 @@ def _header_attributes(metadata: OutputMetadata, width: int, height: int) -> tup
     return attributes + process_attributes, warnings
 
 
+def _exif_orientation(exiv2: ModuleType, exif) -> int:
+    position = exif.findKey(exiv2.ExifKey('Exif.Image.Orientation'))
+    if position == exif.end():
+        return _UPRIGHT
+    try:
+        orientation = int(position.toString())
+    except ValueError:
+        return _UPRIGHT
+    return orientation if 1 <= orientation <= 8 else _UPRIGHT
+
+
+def _jpeg_exif_block(jpeg: bytes) -> bytes:
+    """Return the Exif block (a TIFF structure) of a JPEG file, or ``b''``."""
+    position = 2
+    while position + 4 <= len(jpeg) and jpeg[position] == 0xFF:
+        marker = jpeg[position + 1]
+        if marker in (0xD9, 0xDA):  # end of image, start of the image data
+            break
+        length = struct.unpack_from('>H', jpeg, position + 2)[0]
+        payload = jpeg[position + 4:position + 2 + length]
+        if marker == 0xE1 and payload.startswith(_JPEG_EXIF_HEADER):
+            return payload[len(_JPEG_EXIF_HEADER):]
+        position += 2 + length
+    return b''
+
+
+def _container_box(box_type: bytes, payload: bytes) -> bytes:
+    return struct.pack('>I4s', 8 + len(payload), box_type) + payload
+
+
+def _jpeg_xl_metadata(metadata: OutputMetadata, width: int, height: int) -> tuple[bytes, int, list[str]]:
+    """Encode the metadata as JPEG XL container boxes.
+
+    Returns ``(boxes, orientation, warnings)``. ``orientation`` is the Exif
+    orientation the image has to be turned by before it is saved: the boxes
+    describe the upright image.
+    """
+    exiv2 = _load_exiv2()
+    if exiv2 is None:
+        return b'', _UPRIGHT, ['metadata not written: the exiv2 package is not available']
+
+    try:
+        # exiv2 encodes Exif only as part of an image, here a JPEG held in memory.
+        carrier = exiv2.ImageFactory.create(exiv2.ImageType.jpeg)
+        warnings = _fill_metadata(exiv2, carrier, metadata, width, height)
+        exif = carrier.exifData()
+        xmp = carrier.xmpData()
+
+        orientation = _exif_orientation(exiv2, exif)
+        if orientation != _UPRIGHT:
+            exif['Exif.Image.Orientation'] = _UPRIGHT
+            if xmp.findKey(exiv2.XmpKey('Xmp.tiff.Orientation')) != xmp.end():
+                xmp['Xmp.tiff.Orientation'] = str(_UPRIGHT)
+            if orientation in _QUARTER_TURN_ORIENTATIONS:
+                exif['Exif.Photo.PixelXDimension'] = height
+                exif['Exif.Photo.PixelYDimension'] = width
+
+        if carrier.iptcData().count():
+            warnings.append('IPTC metadata not written: JPEG XL files cannot store it')
+        xmp_packet = ''
+        if xmp.count():
+            status, xmp_packet = exiv2.XmpParser.encode(xmp)
+            if status != 0:
+                xmp_packet = ''
+                warnings.append('XMP metadata not written: it could not be encoded')
+        carrier.clearIptcData()
+        carrier.clearXmpData()
+        carrier.writeMetadata()
+        exif_block = _jpeg_exif_block(bytes(carrier.io().data()))
+    except (exiv2.Exiv2Error, OSError) as exc:
+        return b'', _UPRIGHT, [f'metadata not written: {_error_text(exc)}']
+
+    boxes = b''
+    if exif_block:
+        # The box starts with the offset of the TIFF header within it.
+        boxes += _container_box(b'Exif', struct.pack('>I', 0) + exif_block)
+    if xmp_packet:
+        boxes += _container_box(b'xml ', xmp_packet.encode('utf-8'))
+    return boxes, orientation, warnings
+
+
+def _save_jpeg_xl(
+    filename: str,
+    image_data: np.ndarray,
+    metadata: OutputMetadata,
+    save_image: Callable[..., None],
+    options: dict[str, object],
+) -> list[str]:
+    height, width = image_data.shape[:2]
+    boxes, orientation, warnings = _jpeg_xl_metadata(metadata, width, height)
+    if not jpeg_xl_color_encoding_is_exact(metadata.color_space):
+        warnings.append(f'JPEG XL files cannot name the {metadata.color_space} colour space: tagged as sRGB')
+
+    save_image(filename, apply_orientation(image_data, orientation), **options)
+    if boxes:
+        try:
+            with open(filename, 'ab') as file:
+                file.write(boxes)
+        except OSError as exc:
+            warnings.append(f'metadata not written: {_error_text(exc)}')
+    return warnings
+
+
 def save_image_with_metadata(
     filename: str,
     image_data: np.ndarray,
     metadata: OutputMetadata,
     *,
-    save_image: Callable[..., None] = save_image_oiio,
+    save_image: Callable[..., None] = save_image_file,
+    bit_depth: int | None = None,
+    quality: int | None = None,
 ) -> list[str]:
     """Save an image and record ``metadata`` in it.
 
     Parameters
     ----------
     filename
-        Output path. The extension selects the format, as in ``save_image_oiio``.
+        Output path. The extension selects the format, as in ``save_image``.
     image_data
         RGB image with shape ``(height, width, 3)``.
     metadata
         The source file to carry metadata over from and the process to record.
     save_image
-        Function that writes the pixels, ``save_image_oiio`` by default.
+        Function that writes the pixels, ``spektrafilm.utils.io.save_image`` by
+        default. It is called with its keyword arguments.
+    bit_depth, quality
+        Bits per channel and compression quality of the file, as in
+        ``save_image``. ``None`` selects the default of the format.
 
     Returns
     -------
@@ -337,13 +459,22 @@ def save_image_with_metadata(
         the image itself are raised by ``save_image``.
     """
     height, width = image_data.shape[:2]
+    options = {
+        'bit_depth': bit_depth,
+        'quality': quality,
+        'color_space': metadata.color_space,
+        'cctf_encoded': metadata.cctf_encoded,
+    }
+    suffix = Path(filename).suffix.lower()
 
-    if Path(filename).suffix.lower() == '.exr':
+    if suffix == '.exr':
         attributes, warnings = _header_attributes(metadata, width, height)
-        save_image(filename, image_data, attributes=attributes)
+        save_image(filename, image_data, attributes=attributes, **options)
         return warnings
+    if suffix == '.jxl':
+        return _save_jpeg_xl(filename, image_data, metadata, save_image, options)
 
-    save_image(filename, image_data)
+    save_image(filename, image_data, **options)
     return _embed_metadata(filename, metadata, width, height)
 
 

@@ -205,6 +205,10 @@ def _connect_auto_preview_signal(widget: Any, callback: Callable[..., None]) -> 
             return
 
 
+# Settings of the saved file's encoding, which never change the preview.
+SAVING_FORMAT_FIELDS = frozenset({'saving_bit_depth', 'saving_quality'})
+
+
 def connect_auto_preview_signals(controller: GuiController, widgets: WidgetBundle) -> None:
     for section_name in GUI_STATE_SECTION_NAMES:
         section = getattr(widgets, section_name, None)
@@ -217,6 +221,8 @@ def connect_auto_preview_signals(controller: GuiController, widgets: WidgetBundl
 
         for field_info in fields(state_cls):
             if section_name == 'display' and field_info.name in {'preview_max_size', 'output_interpolation'}:
+                continue
+            if section_name == 'simulation' and field_info.name in SAVING_FORMAT_FIELDS:
                 continue
             _connect_auto_preview_signal(getattr(section, field_info.name), controller.request_auto_preview)
 

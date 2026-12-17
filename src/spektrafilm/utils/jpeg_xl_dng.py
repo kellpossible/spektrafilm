@@ -31,6 +31,8 @@ from typing import TYPE_CHECKING
 import colour
 import numpy as np
 
+from spektrafilm.utils.io import apply_orientation
+
 if TYPE_CHECKING:
     from tifffile import TiffPage
 
@@ -191,17 +193,6 @@ def _camera_to_aces(
     return np.clip(rgb, 0.0, 1.0, out=rgb)
 
 
-def _apply_orientation(image: np.ndarray, orientation: int) -> np.ndarray:
-    """Rotate or mirror an image according to its TIFF ``Orientation`` tag."""
-    if orientation in (5, 6, 7, 8):
-        image = image.swapaxes(0, 1)
-    if orientation in (2, 3, 6, 7):
-        image = image[:, ::-1]
-    if orientation in (3, 4, 7, 8):
-        image = image[::-1]
-    return np.ascontiguousarray(image)
-
-
 def load_jpeg_xl_dng(raw_path: str | PathLike[str], *, use_camera_wb: bool) -> np.ndarray:
     """Load a JPEG XL compressed DNG as linear ACES2065-1 RGB.
 
@@ -248,7 +239,7 @@ def load_jpeg_xl_dng(raw_path: str | PathLike[str], *, use_camera_wb: bool) -> n
 
     camera = _linearise(stored, linearization_table, black_level, white_level)
     rgb = _camera_to_aces(camera, xyz_to_camera, as_shot_neutral)
-    return _apply_orientation(rgb, 1 if orientation is None else int(orientation[0]))
+    return apply_orientation(rgb, 1 if orientation is None else int(orientation[0]))
 
 
 __all__ = ['load_jpeg_xl_dng']

@@ -15,7 +15,7 @@ def test_get_save_file_name_combines_remembered_dir_with_filename(monkeypatch) -
         controller_module.QFileDialog,
         'getSaveFileName',
         staticmethod(
-            lambda parent, title, initial, fmt:
+            lambda parent, title, initial, fmt, selected:
             captured.update({'initial': initial}) or ('/remembered/dir/output.png', fmt)
         ),
     )
@@ -34,7 +34,7 @@ def test_get_save_file_name_uses_filename_when_no_dir(monkeypatch) -> None:
         controller_module.QFileDialog,
         'getSaveFileName',
         staticmethod(
-            lambda parent, title, initial, fmt:
+            lambda parent, title, initial, fmt, selected:
             captured.update({'initial': initial}) or ('output.png', fmt)
         ),
     )
@@ -42,6 +42,26 @@ def test_get_save_file_name_uses_filename_when_no_dir(monkeypatch) -> None:
     _DirMemoryDialog('k').get_save_file_name(None, '', 'output.png', '')
 
     assert captured['initial'] == 'output.png'
+
+
+def test_get_save_file_name_preselects_the_given_filter(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(controller_module, 'load_dialog_dir', lambda key: '')
+    monkeypatch.setattr(controller_module, 'save_dialog_dir', lambda key, directory: None)
+    monkeypatch.setattr(
+        controller_module.QFileDialog,
+        'getSaveFileName',
+        staticmethod(
+            lambda parent, title, initial, fmt, selected:
+            captured.update({'filters': fmt, 'selected': selected}) or ('out.png', selected)
+        ),
+    )
+
+    result = _DirMemoryDialog('k').get_save_file_name(None, '', 'out.png', 'JPEG (*.jpeg);;PNG (*.png)', 'PNG (*.png)')
+
+    assert captured == {'filters': 'JPEG (*.jpeg);;PNG (*.png)', 'selected': 'PNG (*.png)'}
+    assert result == ('out.png', 'PNG (*.png)')
 
 
 def test_get_save_file_name_stores_parent_dir(monkeypatch) -> None:

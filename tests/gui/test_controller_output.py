@@ -38,22 +38,37 @@ def _make_output_layer(
     )
 
 
-def _configure_save_output(monkeypatch, controller: GuiController, output_layer: FakeLayer, gui_state, captured: dict[str, object]) -> None:
+def _configure_save_output(
+    monkeypatch,
+    controller: GuiController,
+    output_layer: FakeLayer,
+    gui_state,
+    captured: dict[str, object],
+    *,
+    dialog_result: tuple[str, str] = ('output.png', 'PNG (*.png)'),
+    remembered_extension: str = '',
+) -> None:
+    def fake_get_save_file_name(parent, title, initial, file_filter, selected_filter):
+        captured['dialog'] = {'initial': initial, 'filters': file_filter, 'selected_filter': selected_filter}
+        return dialog_result
+
     monkeypatch.setattr(controller, '_output_layer', lambda: output_layer)
     monkeypatch.setattr(controller_module, 'dialog_parent', lambda viewer: None)
     monkeypatch.setattr(controller_module, 'set_status', lambda viewer, message: captured.setdefault('status', message))
     monkeypatch.setattr(controller_module, 'load_dialog_dir', lambda key: '')
     monkeypatch.setattr(controller_module, 'save_dialog_dir', lambda key, directory: None)
+    monkeypatch.setattr(controller_module, 'load_dialog_extension', lambda key: remembered_extension)
     monkeypatch.setattr(
-        controller_module.QFileDialog,
-        'getSaveFileName',
-        staticmethod(lambda *args, **kwargs: ('output.png', 'Images (*.png)')),
+        controller_module,
+        'save_dialog_extension',
+        lambda key, extension: captured.update({'remembered_extension': extension}),
     )
+    monkeypatch.setattr(controller_module.QFileDialog, 'getSaveFileName', staticmethod(fake_get_save_file_name))
     monkeypatch.setattr(controller_module, 'collect_gui_state', lambda *, widgets: gui_state)
 
 
 def _capture_saved_output(monkeypatch, captured: dict[str, object], *, metadata_warnings: tuple[str, ...] = ()) -> None:
-    def fake_save_image_oiio(filepath, image_data) -> None:
+    def fake_save_image(filepath, image_data) -> None:
         captured.setdefault('saved', (filepath, image_data.copy()))
 
     def fake_save_image_with_metadata(filepath, image_data, *, save_image, **metadata) -> list[str]:
@@ -61,11 +76,7 @@ def _capture_saved_output(monkeypatch, captured: dict[str, object], *, metadata_
         save_image(filepath, image_data)
         return list(metadata_warnings)
 
-    monkeypatch.setattr(
-        controller_module,
-        'save_image_oiio',
-        fake_save_image_oiio,
-    )
+    monkeypatch.setattr(controller_module, 'save_image', fake_save_image)
     monkeypatch.setattr(controller_module, 'save_image_with_metadata', fake_save_image_with_metadata)
 
 
@@ -265,15 +276,259 @@ def test_save_output_layer_records_output_provenance_and_saving_colour_space(mon
         ),
         'color_space': 'Display P3',
         'cctf_encoded': True,
+        'bit_depth': 8,
+        'quality': 98,
     }
     assert captured['saved'][0] == 'output.png'
-    assert captured['status'] == 'Saved output image to output.png'
+    assert captured['status'] == 'Saved output image to output.png as 8 bit PNG'
 
 
 def test_save_output_layer_reports_metadata_warnings_in_the_status(monkeypatch) -> None:
     captured = _save_output_with_metadata(monkeypatch, metadata_warnings=('metadata of photo.dng could not be read: bad file',))
 
-    assert captured['status'] == 'Saved output image to output.png (metadata of photo.dng could not be read: bad file)'
+    assert captured['status'] == 'Saved output image to output.png as 8 bit PNG (metadata of photo.dng could not be read: bad file)'
+
+
+_OUTPUT_FILTERS = 'JPEG (*.jpeg *.jpg);;PNG (*.png);;TIFF (*.tif *.tiff);;OpenEXR (*.exr);;JPEG XL (*.jxl)'
+
+
+def _save_output_through_dialog(
+    monkeypatch,
+    *,
+    dialog_result: tuple[str, str],
+    remembered_extension: str = '',
+    input_path: str | None = None,
+    saving_bit_depth: str = '8 bit',
+    saving_quality: int = 98,
+) -> dict[str, object]:
+    float_image = np.full((2, 2, 3), 0.5, dtype=np.float32)
+    output_layer = _make_output_layer(float_image, output_color_space='Display P3', output_cctf_encoding=True)
+    controller = GuiController(viewer=object(), widgets=object())
+    controller._current_input_path = input_path
+    captured: dict[str, object] = {}
+    gui_state = make_test_controller_gui_state()
+    gui_state.simulation.saving_color_space = 'Display P3'
+    gui_state.simulation.saving_cctf_encoding = True
+    gui_state.simulation.saving_bit_depth = saving_bit_depth
+    gui_state.simulation.saving_quality = saving_quality
+    _configure_save_output(
+        monkeypatch,
+        controller,
+        output_layer,
+        gui_state,
+        captured,
+        dialog_result=dialog_result,
+        remembered_extension=remembered_extension,
+    )
+    _capture_saved_output(monkeypatch, captured)
+
+    controller.save_output_layer()
+    return captured
+
+
+def test_save_dialog_offers_one_filter_per_format(monkeypatch) -> None:
+    captured = _save_output_through_dialog(monkeypatch, dialog_result=('output.png', 'PNG (*.png)'))
+
+    assert captured['dialog']['filters'] == _OUTPUT_FILTERS
+
+
+@pytest.mark.parametrize(
+    ('remembered_extension', 'input_path', 'expected_name', 'expected_filter'),
+    [
+        ('', None, 'output.png', 'PNG (*.png)'),
+        ('', '/photos/IMG_0001.dng', 'IMG_0001.jpeg', 'JPEG (*.jpeg *.jpg)'),
+        ('jxl', '/photos/IMG_0001.dng', 'IMG_0001.jxl', 'JPEG XL (*.jxl)'),
+        ('tiff', None, 'output.tiff', 'TIFF (*.tif *.tiff)'),
+        ('bmp', None, 'output.png', 'PNG (*.png)'),
+    ],
+    ids=['first-save-without-input', 'first-save-with-input', 'remembered-format', 'remembered-alternate-extension', 'forgotten-format'],
+)
+def test_save_dialog_starts_on_the_last_used_format(
+    monkeypatch,
+    remembered_extension: str,
+    input_path: str | None,
+    expected_name: str,
+    expected_filter: str,
+) -> None:
+    captured = _save_output_through_dialog(
+        monkeypatch,
+        dialog_result=('', ''),
+        remembered_extension=remembered_extension,
+        input_path=input_path,
+    )
+
+    assert captured['dialog']['initial'] == expected_name
+    assert captured['dialog']['selected_filter'] == expected_filter
+    assert 'saved' not in captured
+    assert 'remembered_extension' not in captured
+
+
+@pytest.mark.parametrize(
+    ('dialog_result', 'expected_path', 'expected_remembered'),
+    [
+        (('/out/scan.JXL', 'JPEG XL (*.jxl)'), '/out/scan.JXL', 'jxl'),
+        (('/out/scan.tif', 'PNG (*.png)'), '/out/scan.tif', 'tif'),
+        # Some platforms do not add the extension of the chosen format.
+        (('/out/scan', 'TIFF (*.tif *.tiff)'), '/out/scan.tif', 'tif'),
+        (('/out/scan', ''), '/out/scan.png', 'png'),
+        # Some platforms keep the offered extension when another format is chosen.
+        (('/out/scan.png', 'JPEG XL (*.jxl)'), '/out/scan.jxl', 'jxl'),
+        (('/out/scan.jpg', 'TIFF (*.tif *.tiff)'), '/out/scan.tif', 'tif'),
+        (('/out/scan.tiff', 'TIFF (*.tif *.tiff)'), '/out/scan.tiff', 'tiff'),
+        (('/out/my.photo.png', 'OpenEXR (*.exr)'), '/out/my.photo.exr', 'exr'),
+    ],
+    ids=[
+        'typed-extension',
+        'typed-extension-wins-over-offered-filter',
+        'extension-from-filter',
+        'extension-from-default',
+        'chosen-format-replaces-offered-extension',
+        'chosen-format-replaces-other-extension',
+        'chosen-format-keeps-its-alternate-extension',
+        'chosen-format-keeps-dots-in-the-name',
+    ],
+)
+def test_save_output_layer_takes_the_format_from_the_extension_or_the_chosen_filter(
+    monkeypatch,
+    dialog_result: tuple[str, str],
+    expected_path: str,
+    expected_remembered: str,
+) -> None:
+    captured = _save_output_through_dialog(monkeypatch, dialog_result=dialog_result)
+
+    assert captured['saved'][0] == expected_path
+    assert captured['remembered_extension'] == expected_remembered
+
+
+@pytest.mark.parametrize(
+    ('existing', 'returned_name', 'selected_filter', 'expected_name'),
+    [
+        ('scan.png', 'scan', 'PNG (*.png)', 'scan_01.png'),
+        ('scan.jxl', 'scan.png', 'JPEG XL (*.jxl)', 'scan_01.jxl'),
+    ],
+    ids=['extension-added', 'extension-replaced'],
+)
+def test_save_output_layer_does_not_replace_a_file_the_dialog_never_asked_about(
+    monkeypatch,
+    tmp_path,
+    existing: str,
+    returned_name: str,
+    selected_filter: str,
+    expected_name: str,
+) -> None:
+    (tmp_path / existing).write_bytes(b'existing')
+
+    captured = _save_output_through_dialog(monkeypatch, dialog_result=(str(tmp_path / returned_name), selected_filter))
+
+    assert captured['saved'][0] == str(tmp_path / expected_name)
+
+
+def test_save_output_layer_rejects_and_does_not_remember_an_unsupported_extension(monkeypatch) -> None:
+    errors: list[str] = []
+    monkeypatch.setattr(
+        controller_module.QMessageBox,
+        'critical',
+        staticmethod(lambda parent, title, message: errors.append(message)),
+    )
+
+    captured = _save_output_through_dialog(monkeypatch, dialog_result=('/out/scan.bmp', 'PNG (*.png)'))
+
+    assert errors == ['Failed to save output image.\n\nUnsupported file extension: bmp']
+    assert 'saved' not in captured
+    assert 'status' not in captured
+    assert 'remembered_extension' not in captured
+
+
+@pytest.mark.parametrize(
+    ('filename', 'saving_bit_depth', 'saving_quality', 'expected_bit_depth', 'expected_description'),
+    [
+        ('scan.jpeg', '8 bit', 85, 8, '8 bit JPEG, quality 85'),
+        ('scan.jpeg', '32 bit float', 85, 32, '8 bit JPEG, quality 85'),
+        ('scan.png', '16 bit', 85, 16, '16 bit PNG'),
+        ('scan.tif', '32 bit float', 85, 32, '32 bit float TIFF'),
+        ('scan.exr', '8 bit', 85, 8, '16 bit float OpenEXR'),
+        ('scan.jxl', '16 bit', 100, 16, '16 bit JPEG XL, lossless'),
+    ],
+)
+def test_save_output_layer_applies_the_saving_bit_depth_and_quality(
+    monkeypatch,
+    filename: str,
+    saving_bit_depth: str,
+    saving_quality: int,
+    expected_bit_depth: int,
+    expected_description: str,
+) -> None:
+    captured = _save_output_through_dialog(
+        monkeypatch,
+        dialog_result=(filename, ''),
+        saving_bit_depth=saving_bit_depth,
+        saving_quality=saving_quality,
+    )
+
+    assert captured['metadata']['bit_depth'] == expected_bit_depth
+    assert captured['metadata']['quality'] == saving_quality
+    assert captured['status'] == f'Saved output image to {filename} as {expected_description}'
+
+
+@pytest.mark.parametrize(
+    ('filename', 'saving_bit_depth', 'expected_type'),
+    [('scan.png', '16 bit', 'uint16'), ('scan.tif', '32 bit float', 'float'), ('scan.jpeg', '16 bit', 'uint8')],
+)
+def test_save_output_layer_writes_a_file_with_the_saving_bit_depth(
+    monkeypatch,
+    tmp_path,
+    filename: str,
+    saving_bit_depth: str,
+    expected_type: str,
+) -> None:
+    float_image = np.full((2, 2, 3), 0.5, dtype=np.float32)
+    output_layer = _make_output_layer(float_image, output_color_space='sRGB', output_cctf_encoding=True)
+    controller = GuiController(viewer=object(), widgets=object())
+    captured: dict[str, object] = {}
+    gui_state = make_test_controller_gui_state()
+    gui_state.simulation.saving_color_space = 'sRGB'
+    gui_state.simulation.saving_cctf_encoding = True
+    gui_state.simulation.saving_bit_depth = saving_bit_depth
+    output = tmp_path / filename
+    _configure_save_output(monkeypatch, controller, output_layer, gui_state, captured, dialog_result=(str(output), ''))
+
+    controller.save_output_layer()
+
+    import OpenImageIO as oiio
+
+    image_input = oiio.ImageInput.open(str(output))
+    try:
+        assert str(image_input.spec().format) == expected_type
+    finally:
+        image_input.close()
+
+
+def test_save_output_layer_writes_jpeg_xl(monkeypatch, tmp_path) -> None:
+    float_image = np.full((2, 2, 3), 0.5, dtype=np.float32)
+    output_layer = _make_output_layer(float_image, output_color_space='sRGB', output_cctf_encoding=True)
+    controller = GuiController(viewer=object(), widgets=object())
+    controller._output_provenance = controller_module.OutputProvenance(film_stock='kodak_gold_200', print_paper=None)
+    captured: dict[str, object] = {}
+    gui_state = make_test_controller_gui_state()
+    gui_state.simulation.saving_color_space = 'sRGB'
+    gui_state.simulation.saving_cctf_encoding = True
+    gui_state.simulation.saving_bit_depth = '16 bit'
+    gui_state.simulation.saving_quality = 100
+    output = tmp_path / 'scan.jxl'
+    _configure_save_output(monkeypatch, controller, output_layer, gui_state, captured, dialog_result=(str(output), ''))
+
+    controller.save_output_layer()
+
+    import exiv2
+    import imagecodecs
+
+    decoded = imagecodecs.jpegxl_decode(output.read_bytes())
+    assert decoded.dtype == np.uint16
+    np.testing.assert_array_equal(decoded, np.full((2, 2, 3), 32768))
+    saved = exiv2.ImageFactory.open(str(output))
+    saved.readMetadata()
+    assert {datum.key(): datum.toString() for datum in saved.xmpData()}['Xmp.spektrafilm.FilmStock'] == 'kodak_gold_200'
+    assert captured['status'] == f'Saved output image to {output} as 16 bit JPEG XL, lossless'
 
 
 def test_save_image_with_metadata_builds_the_metadata_request(tmp_path) -> None:
@@ -286,7 +541,7 @@ def test_save_image_with_metadata_builds_the_metadata_request(tmp_path) -> None:
         provenance=provenance,
         color_space='sRGB',
         cctf_encoded=True,
-        save_image=controller_module.save_image_oiio,
+        save_image=controller_module.save_image,
     )
 
     assert warnings == []

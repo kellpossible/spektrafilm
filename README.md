@@ -186,6 +186,8 @@ You can import camera RAW files directly from the `import raw` section. Choose t
 > [!TIP]
 > Hover over the widgets and controls to see a helpful tooltip.
 
+A small counter-clockwise arrow appears next to a control when its value differs from the default; click it to put the default back. The default is what the GUI starts with: the state stored with `save current as default`, or the factory default. Settings that follow the film profile, such as the coupler ratios, take the value of the selected film as their default.
+
 You can still load externally prepared linear images through the `file loader`. This is useful if you want a fully manual raw-development workflow or if you prefer preprocessing in another tool. For best results, keep the image scene-referred and linear, ideally as a 16-bit or 32-bit float TIFF/EXR in a wide-gamut color space such as linear Rec2020 or linear ProPhoto RGB.
 
 > [!IMPORTANT]

@@ -34,7 +34,7 @@ from spektrafilm_gui.state import (
 )
 from spektrafilm_gui.persistence import load_dialog_dir, save_dialog_dir
 from spektrafilm_gui.theme_palette import SIZE_FOOTER_ITEM_SPACING
-from spektrafilm_gui.widget_editors import BoolEditor, EnumEditor, FloatEditor, FloatTupleEditor, IntEditor, IntTupleEditor
+from spektrafilm_gui.widget_editors import BoolEditor, EnumEditor, FloatEditor, FloatTupleEditor, IntEditor, IntTupleEditor, ResettableField
 from spektrafilm_gui.widget_primitives import CollapsibleSection, normalize_ui_text as _normalize_ui_text
 from spektrafilm_gui.widget_specs import GUI_SECTION_ENUMS, get_auxiliary_spec, get_button_spec, get_widget_spec
 
@@ -121,12 +121,22 @@ def _build_auxiliary_label(name: str) -> QLabel:
     return label
 
 
+def _field_widget(editor: QWidget) -> QWidget:
+    """The widget to put in a layout for ``editor``: its field with a reset button, if it has one."""
+    parent = editor.parentWidget()
+    return parent if isinstance(parent, ResettableField) else editor
+
+
 def _spec_row(section_name: str, field_name: str, widget: QWidget) -> tuple[QLabel, QWidget]:
-    return _build_widget_label(section_name, field_name), widget
+    return _build_widget_label(section_name, field_name), _field_widget(widget)
 
 
 def _compound_spec_row(section_name: str, label_field_name: str, *widgets: QWidget) -> tuple[QLabel, QWidget]:
-    return _build_widget_label(section_name, label_field_name), _build_inline_container(*widgets, stretch_last=True)
+    fields = [_field_widget(widget) for widget in widgets]
+    for field_widget in fields[:-1]:
+        if isinstance(field_widget, ResettableField):
+            field_widget.set_compact()
+    return _build_widget_label(section_name, label_field_name), _build_inline_container(*fields, stretch_last=True)
 
 
 def _build_button_row(*widgets: QWidget, stretch: int | None = None, spacing: int = 6) -> QHBoxLayout:
@@ -211,6 +221,8 @@ class DataclassSection(QWidget):
         self._hidden_fields = hidden_fields or set()
         self._collapsed_by_default = collapsed_by_default
         self._type_hints = get_type_hints(state_cls)
+        # Each editor sits in a field with a reset button; other sections may show the field.
+        self._fields: dict[str, ResettableField] = {}
         self._init_extra_widgets()
         self._build_ui()
         self._apply_specs()
@@ -226,8 +238,9 @@ class DataclassSection(QWidget):
             annotation = self._type_hints[field_name]
             widget = self._build_editor(field_name, annotation)
             setattr(self, field_name, widget)
+            self._fields[field_name] = ResettableField(widget)
             if field_name not in self._hidden_fields:
-                form.addRow(_build_widget_label(self._section_name, field_name), widget)
+                form.addRow(_build_widget_label(self._section_name, field_name), self._fields[field_name])
         self._add_extra_rows_after(form)
 
         content = QWidget()
@@ -297,6 +310,14 @@ class DataclassSection(QWidget):
     def get_state(self) -> Any:
         values = {field_info.name: getattr(self, field_info.name).value for field_info in fields(self._state_cls)}
         return self._state_cls(**values)
+
+    def set_default_state(self, state: Any) -> None:
+        """Set the values the reset buttons of the controls go back to."""
+        for field_name, field_widget in self._fields.items():
+            field_widget.set_default(getattr(state, field_name))
+
+    def field(self, field_name: str) -> ResettableField:
+        return self._fields[field_name]
 
 
 class SimpleDataclassSection(DataclassSection):
@@ -450,7 +471,7 @@ class SpecialSection(DataclassSection):
         )
 
     def _add_extra_rows_before(self, form: QFormLayout) -> None:
-        form.addRow(_build_widget_label('simulation', 'print_illuminant'), self._simulation_section.print_illuminant)
+        form.addRow(_build_widget_label('simulation', 'print_illuminant'), _field_widget(self._simulation_section.print_illuminant))
 
 
 class SpectralUpsamplingSection(QWidget):
@@ -573,7 +594,7 @@ class DisplaySection(SimpleDataclassSection):
         form.addRow(
             _build_widget_label('display', 'preview_max_size'),
             _build_vertical_container(
-                _build_button_row(self.preview_max_size, self.update_preview_button, spacing=4),
+                _build_button_row(_field_widget(self.preview_max_size), self.update_preview_button, spacing=4),
                 spacing=0,
             ),
         )
@@ -770,7 +791,7 @@ class ExposureControlSection(QWidget):
         spec = get_widget_spec(section_name, field_name)
         if spec.tooltip:
             widget.setToolTip(spec.tooltip)
-        form.addRow(_build_widget_label(section_name, field_name), widget)
+        form.addRow(_build_widget_label(section_name, field_name), _field_widget(widget))
 
 
 class EnlargerSection(QWidget):

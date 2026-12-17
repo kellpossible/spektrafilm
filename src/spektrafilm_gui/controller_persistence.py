@@ -13,15 +13,17 @@ def save_current_as_default(
     set_status_fn: Callable[..., None],
     dialog_parent_fn: Callable[[Any], Any],
     message_box: Any,
-) -> None:
+) -> bool:
+    """Returns whether the default was saved."""
     gui_state = collect_gui_state_fn(widgets=widgets)
     try:
         save_default_gui_state_fn(gui_state)
     except (OSError, ValueError) as exc:
         message_box.critical(dialog_parent_fn(viewer), 'Save current as default', f'Failed to save default GUI state.\n\n{exc}')
-        return
+        return False
 
     set_status_fn(viewer, 'Saved current GUI state as the startup default')
+    return True
 
 
 def save_current_state_to_file(
@@ -65,7 +67,8 @@ def load_state_from_file(
     set_status_fn: Callable[..., None],
     dialog_parent_fn: Callable[[Any], Any],
     message_box: Any,
-) -> None:
+) -> bool:
+    """Returns whether a state was loaded."""
     filepath, _ = file_dialog.get_open_file_name(
         dialog_parent_fn(viewer),
         'Load GUI state',
@@ -73,17 +76,18 @@ def load_state_from_file(
         'JSON (*.json)',
     )
     if not filepath:
-        return
+        return False
 
     try:
         gui_state = load_gui_state_from_path_fn(filepath)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         message_box.critical(dialog_parent_fn(viewer), 'Load GUI state', f'Failed to load GUI state.\n\n{exc}')
-        return
+        return False
 
     apply_gui_state_fn(gui_state, widgets=widgets)
     sync_canvas_background_fn()
     set_status_fn(viewer, f'Loaded GUI state from {filepath}')
+    return True
 
 
 def restore_factory_default(
@@ -97,7 +101,8 @@ def restore_factory_default(
     set_status_fn: Callable[..., None],
     dialog_parent_fn: Callable[[Any], Any],
     message_box: Any,
-) -> None:
+) -> bool:
+    """Returns whether the factory default was restored."""
     try:
         clear_saved_default_gui_state_fn()
     except OSError as exc:
@@ -106,8 +111,9 @@ def restore_factory_default(
             'Restore factory default',
             f'Failed to clear the saved startup default.\n\n{exc}',
         )
-        return
+        return False
 
     apply_gui_state_fn(project_default_gui_state, widgets=widgets)
     sync_canvas_background_fn()
     set_status_fn(viewer, 'Restored factory default GUI state')
+    return True

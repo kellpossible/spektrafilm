@@ -341,6 +341,18 @@ QToolButton:pressed {{
     background: {PANEL_BG};
 }}
 
+QToolButton[role="fieldReset"] {{
+    background: transparent;
+    color: {TEXT_ACCENT};
+    padding: 0;
+    min-height: 0;
+}}
+
+QToolButton[role="fieldReset"]:hover,
+QToolButton[role="fieldReset"]:pressed {{
+    background: {CONTROL_BG_HOVER};
+}}
+
 QToolButton[popupMode="1"] {{
     padding-right: {SIZE_TOOLBUTTON_POPUP_PADDING_RIGHT};
 }}

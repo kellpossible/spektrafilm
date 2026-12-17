@@ -13,7 +13,7 @@ from spektrafilm_gui.napari_layout import (
     show_viewer_window,
 )
 from spektrafilm_gui.persistence import load_default_gui_state
-from spektrafilm_gui.state_bridge import GUI_STATE_SECTION_NAMES, apply_gui_state
+from spektrafilm_gui.state_bridge import GUI_STATE_SECTION_NAMES, apply_gui_state, collect_gui_state
 from spektrafilm_gui.theme_palette import GRAY_0, GRAY_1, GRAY_2, GRAY_3, TEXT_DIM, TEXT_MAIN, TEXT_SELECTION_BG
 from spektrafilm_gui.widgets import WidgetBundle, create_widget_bundle
 from spektrafilm.utils.numba_warmup import warmup
@@ -294,6 +294,11 @@ def create_app() -> GuiApp:
     apply_gui_state(gui_state, widgets=widgets)
     _warmup_launch_input_path(gui_state)
     controller = initialize_controller(viewer=viewer, widgets=widgets)
+    set_default_gui_state = getattr(controller, 'set_default_gui_state', None)
+    if callable(set_default_gui_state):
+        # What the controls show at start-up, which can differ from the loaded state:
+        # the display transform is switched off when no display profile is found.
+        set_default_gui_state(collect_gui_state(widgets=widgets))
     main_window = build_main_window_for_app(viewer=viewer, widgets=widgets)
     main_window.file_dropped.connect(controller.load_dropped_file)
     _schedule_background_warmup()

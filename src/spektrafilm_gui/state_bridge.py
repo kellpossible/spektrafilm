@@ -52,3 +52,11 @@ def collect_gui_state(
     gui_state.simulation.auto_preview = widgets.simulation.auto_preview_value()
     gui_state.simulation.scan_film = widgets.simulation.scan_film_value()
     return gui_state
+
+
+def apply_default_gui_state(state: GuiState, *, widgets: WidgetBundle) -> None:
+    """Set the values the reset buttons of the controls go back to."""
+    for section_name in GUI_STATE_SECTION_NAMES:
+        set_default_state = getattr(getattr(widgets, section_name, None), 'set_default_state', None)
+        if callable(set_default_state):
+            set_default_state(getattr(state, section_name))

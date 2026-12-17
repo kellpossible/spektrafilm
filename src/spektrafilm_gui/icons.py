@@ -13,6 +13,8 @@ except ImportError:  # pragma: no cover - exercised in runtime fallback only
 
 
 HEADER_ICON_SIZE = 16
+RESET_ICON_SIZE = 12
+RESET_ICON_NAME = 'lucide:rotate-ccw'
 
 _SECTION_HEADER_ICONS = {
     'import rgb': 'tabler:photo-plus',
@@ -53,6 +55,20 @@ def section_header_icon(title: str, size: int = HEADER_ICON_SIZE) -> QtGui.QIcon
 
     try:
         path = pyconify.svg_path(icon_name, color=ACCENT_COLOR_TEXT, width=size, height=size)
+    except (OSError, TypeError, ValueError):
+        return QtGui.QIcon()
+
+    return QtGui.QIcon(str(path))
+
+
+@lru_cache(maxsize=None)
+def reset_icon(size: int = RESET_ICON_SIZE) -> QtGui.QIcon:
+    """Counter-clockwise arrow for the buttons that reset a control to its default."""
+    if pyconify is None:
+        return QtGui.QIcon()
+
+    try:
+        path = pyconify.svg_path(RESET_ICON_NAME, color=ACCENT_COLOR_TEXT, width=size, height=size)
     except (OSError, TypeError, ValueError):
         return QtGui.QIcon()
 

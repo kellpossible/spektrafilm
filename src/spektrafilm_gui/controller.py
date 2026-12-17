@@ -30,7 +30,7 @@ from spektrafilm_gui.state import PROJECT_DEFAULT_GUI_STATE, clone_gui_state, di
 from spektrafilm_gui.napari_layout import dialog_parent, reset_viewer_camera, set_canvas_background, set_status
 from spektrafilm_gui.options import SavingBitDepths
 from spektrafilm_gui.params_mapper import build_params_from_state
-from spektrafilm_gui.state_bridge import apply_gui_state, collect_gui_state
+from spektrafilm_gui.state_bridge import apply_default_gui_state, apply_gui_state, collect_gui_state
 from spektrafilm_gui.widgets import WidgetBundle
 
 OUTPUT_FLOAT_DATA_KEY = 'pipeline_float_output'
@@ -265,6 +265,8 @@ class GuiController:
         self._output_scan_settings = None
         # File and settings of a save waiting for its scan to finish.
         self._pending_save: tuple[str, object] | None = None
+        # The state the application starts with, which the reset buttons of the controls go back to.
+        self._default_gui_state = None
 
     def show_startup_placeholder(self) -> None:
         if self._white_border_layer() is not None:
@@ -362,6 +364,46 @@ class GuiController:
         self._apply_profile_sync_state(synced_state)
         self._next_runtime_digest_applies_stock_specifics = True
         self._output_scan_settings = None
+        self._refresh_profile_defaults()
+
+    def set_default_gui_state(self, state) -> None:
+        """Set the state the reset buttons of the controls go back to.
+
+        ``state`` is expected to be the one shown in the controls.
+        """
+        self._default_gui_state = clone_gui_state(state)
+        apply_default_gui_state(self._default_gui_state, widgets=self._widgets)
+
+    def _refresh_profile_defaults(self) -> None:
+        """Point the reset buttons at the defaults of the selected film and paper.
+
+        Some settings are set by the profiles. For those the default is what the
+        default state becomes when the selected profiles are applied to it.
+        """
+        base = self._default_gui_state
+        if base is None:
+            return
+
+        simulation = collect_gui_state(widgets=self._widgets).simulation
+        film_stock, print_paper = simulation.film_stock, simulation.print_paper
+        defaults = base
+        if (film_stock, print_paper) != (base.simulation.film_stock, base.simulation.print_paper):
+            selected = clone_gui_state(base)
+            selected.simulation.film_stock = film_stock
+            selected.simulation.print_paper = print_paper
+            synced = gui_state_from_params(
+                digest_after_selection(build_params_from_state(selected)),
+                film_stock=film_stock,
+                print_paper=print_paper,
+            )
+            defaults = clone_gui_state(base)
+            for section_name, field_names in PROFILE_SYNC_FIELDS.items():
+                for field_name in field_names:
+                    # The profile selectors themselves go back to the default profiles.
+                    if section_name == 'simulation' and field_name in ('film_stock', 'print_paper'):
+                        continue
+                    setattr(getattr(defaults, section_name), field_name, getattr(getattr(synced, section_name), field_name))
+        apply_default_gui_state(defaults, widgets=self._widgets)
 
     def apply_film_profile_defaults(self, film_stock: str) -> None:
         self.apply_profile_defaults(film_stock)
@@ -560,7 +602,7 @@ class GuiController:
         return filepath
 
     def save_current_as_default(self) -> None:
-        persistence_actions.save_current_as_default(
+        saved = persistence_actions.save_current_as_default(
             viewer=self._viewer,
             widgets=self._widgets,
             collect_gui_state_fn=collect_gui_state,
@@ -569,6 +611,8 @@ class GuiController:
             dialog_parent_fn=dialog_parent,
             message_box=QMessageBox,
         )
+        if saved:
+            self.set_default_gui_state(collect_gui_state(widgets=self._widgets))
 
     def save_current_state_to_file(self) -> None:
         persistence_actions.save_current_state_to_file(
@@ -583,7 +627,7 @@ class GuiController:
         )
 
     def load_state_from_file(self) -> None:
-        persistence_actions.load_state_from_file(
+        loaded = persistence_actions.load_state_from_file(
             viewer=self._viewer,
             widgets=self._widgets,
             file_dialog=_DirMemoryDialog('gui_state'),
@@ -594,9 +638,12 @@ class GuiController:
             dialog_parent_fn=dialog_parent,
             message_box=QMessageBox,
         )
+        if loaded:
+            # The loaded state may select other profiles.
+            self._refresh_profile_defaults()
 
     def restore_factory_default(self) -> None:
-        persistence_actions.restore_factory_default(
+        restored = persistence_actions.restore_factory_default(
             viewer=self._viewer,
             widgets=self._widgets,
             project_default_gui_state=PROJECT_DEFAULT_GUI_STATE,
@@ -607,6 +654,8 @@ class GuiController:
             dialog_parent_fn=dialog_parent,
             message_box=QMessageBox,
         )
+        if restored:
+            self.set_default_gui_state(PROJECT_DEFAULT_GUI_STATE)
 
     def _preview_input_layer(self) -> NapariImageLayer | None:
         return self._layers.preview_input_layer()

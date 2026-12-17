@@ -145,6 +145,7 @@ class SettingsParams:
     preview_max_size: int = 640
     preview_mode: bool = False
     neutral_print_filters_from_database: bool = True
+    compute_backend: str = "cpu" # 'cpu' or 'metal' (GPU, macOS only, falls back to 'cpu' when unavailable)
 
 
 @dataclass

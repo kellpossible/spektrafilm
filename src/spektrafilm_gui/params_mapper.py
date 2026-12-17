@@ -130,3 +130,4 @@ def _apply_settings(params: RuntimePhotoParams, state: GuiState) -> None:
     params.settings.use_scanner_lut = True
     params.settings.lut_resolution = 17
     params.settings.use_fast_stats = True
+    params.settings.compute_backend = 'metal' if state.display.gpu_acceleration else 'cpu'

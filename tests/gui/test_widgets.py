@@ -391,3 +391,25 @@ def test_widget_spec_decimals_configure_float_editors(monkeypatch) -> None:
 
     assert section.float_value.decimals() == 4
     assert [editor.decimals() for editor in section.float_pair.editors] == [3, 3]
+
+
+def test_display_section_offers_gpu_acceleration_only_on_macos(monkeypatch) -> None:
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from qtpy import QtWidgets
+
+    _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    monkeypatch.setattr(widgets_module, 'sys', SimpleNamespace(platform='darwin'))
+    section = widgets_module.DisplaySection()
+    section.set_state(state_module.PROJECT_DEFAULT_GUI_STATE.display)
+
+    assert section.gpu_acceleration.isEnabled() is True
+    assert section.get_state().gpu_acceleration is False
+    section.gpu_acceleration.value = True
+    assert section.get_state().gpu_acceleration is True
+
+    monkeypatch.setattr(widgets_module, 'sys', SimpleNamespace(platform='win32'))
+    section = widgets_module.DisplaySection()
+
+    assert section.gpu_acceleration.isEnabled() is False
+    assert 'only available on macOS' in section.gpu_acceleration.toolTip()

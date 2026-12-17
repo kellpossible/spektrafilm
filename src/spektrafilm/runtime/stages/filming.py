@@ -77,12 +77,7 @@ class FilmingStage:
         color_space: str = "sRGB",
         apply_cctf_decoding: bool = False,
     ) -> np.ndarray:
-        sensitivity = 10 ** self._film.data.log_sensitivity
-        sensitivity = np.nan_to_num(sensitivity)
-
-        if self._camera.filter_uv[0] > 0 or self._camera.filter_ir[0] > 0:
-            band_pass_filter = compute_band_pass_filter(self._camera.filter_uv, self._camera.filter_ir)
-            sensitivity *= band_pass_filter[:, None]
+        sensitivity = self._film_sensitivity()
 
         if self._settings.rgb_to_raw_method == "hanatos2025":
             raw = rgb_to_raw_hanatos2025(rgb, sensitivity,
@@ -97,6 +92,15 @@ class FilmingStage:
                             reference_illuminant=self._film.info.reference_illuminant)
         return raw
     
+    def _film_sensitivity(self) -> np.ndarray:
+        sensitivity = 10 ** self._film.data.log_sensitivity
+        sensitivity = np.nan_to_num(sensitivity)
+
+        if self._camera.filter_uv[0] > 0 or self._camera.filter_ir[0] > 0:
+            band_pass_filter = compute_band_pass_filter(self._camera.filter_uv, self._camera.filter_ir)
+            sensitivity *= band_pass_filter[:, None]
+        return sensitivity
+
     def _compute_density_spectral_midgray_to_balance_print(self):
         if self._enlarger_service.print_exposure_compensation:
             neg_exp_comp_ev = self._camera.exposure_compensation_ev

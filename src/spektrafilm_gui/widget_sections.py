@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from dataclasses import fields
 from pathlib import Path
 from typing import Any, get_args, get_origin, get_type_hints
@@ -561,6 +562,12 @@ class DisplaySection(SimpleDataclassSection):
             role='compactAction',
         )
         self.update_preview_button.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+
+    def _apply_specs(self) -> None:
+        super()._apply_specs()
+        if sys.platform != 'darwin':
+            self.gpu_acceleration.setEnabled(False)
+            self.gpu_acceleration.setToolTip('GPU acceleration uses Metal and is only available on macOS.')
 
     def _add_extra_rows_after(self, form: QFormLayout) -> None:
         form.addRow(

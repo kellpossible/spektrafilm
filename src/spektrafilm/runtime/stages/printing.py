@@ -39,12 +39,8 @@ class PrintingStage:
 
     @timeit("_expose_print")
     def expose(self, cmy_film_density: np.ndarray) -> np.ndarray:
-        
-        cmy_film_black = np.zeros((1,1,3)) - np.array(self._film_render.grain.density_min)
-        cmy_film_white = np.nanmax(self._film.data.density_curves, axis=0)[None, None, :]
-        self._color_reference_service.log_raw_print_black = self._film_cmy_to_print_log_raw(cmy_film_black)
-        self._color_reference_service.log_raw_print_white = self._film_cmy_to_print_log_raw(cmy_film_white)
-        
+        self._update_print_black_white_references()
+
         log_raw_print = self._lut_service.spectral_compute(
             cmy_film_density,
             spectral_calculation=self._film_cmy_to_print_log_raw,
@@ -74,22 +70,34 @@ class PrintingStage:
 
     # private methods
 
-    def _film_cmy_to_print_log_raw(self, cmy_film_density: np.ndarray) -> np.ndarray:
+    def _update_print_black_white_references(self) -> None:
+        cmy_film_black = np.zeros((1,1,3)) - np.array(self._film_render.grain.density_min)
+        cmy_film_white = np.nanmax(self._film.data.density_curves, axis=0)[None, None, :]
+        self._color_reference_service.log_raw_print_black = self._film_cmy_to_print_log_raw(cmy_film_black)
+        self._color_reference_service.log_raw_print_white = self._film_cmy_to_print_log_raw(cmy_film_white)
+
+    def _print_spectral_terms(self):
+        """Paper sensitivity, filtered enlarger light, exposure factor and preflash exposure."""
         sensitivity = 10 ** self._print.data.log_sensitivity
         sensitivity = np.nan_to_num(sensitivity)
         enlarger_light_source = standard_illuminant(self._enlarger.illuminant)
+        print_illuminant = self._enlarger_service.enlarger_filtered_illuminant(enlarger_light_source)
+        exposure_factor = self._compute_exposure_factor_midgray(sensitivity, print_illuminant)
+        raw_preflash = self._compute_raw_preflash(enlarger_light_source, sensitivity)
+        return sensitivity, print_illuminant, exposure_factor, raw_preflash
 
-        raw = np.zeros_like(cmy_film_density)
+    def _film_cmy_to_print_log_raw(self, cmy_film_density: np.ndarray) -> np.ndarray:
+        sensitivity, print_illuminant, exposure_factor, raw_preflash = self._print_spectral_terms()
+
         density_spectral = compute_density_spectral(
             self._film.data.channel_density,
             cmy_film_density,
             base_density=self._film.data.base_density,
         )
-        print_illuminant = self._enlarger_service.enlarger_filtered_illuminant(enlarger_light_source)
         light = density_to_light(density_spectral, print_illuminant)
         raw = contract("ijk, kl->ijl", light, sensitivity)
-        raw *= self._compute_exposure_factor_midgray(sensitivity, print_illuminant)
-        raw += self._compute_raw_preflash(enlarger_light_source, sensitivity)
+        raw *= exposure_factor
+        raw += raw_preflash
         return np.log10(np.fmax(raw, 0.0) + 1e-10)
 
     def _compute_raw_preflash(self, light_source, sensitivity):

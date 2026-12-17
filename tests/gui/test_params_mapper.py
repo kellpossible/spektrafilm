@@ -101,6 +101,27 @@ def test_build_params_uses_preview_tuned_lut_settings() -> None:
     assert params.settings.use_fast_stats is True
 
 
+def test_build_params_maps_gpu_acceleration_to_compute_backend() -> None:
+    state = make_state()
+    assert state.display.gpu_acceleration is False
+    assert build_params_from_state(state).settings.compute_backend == 'cpu'
+
+    state.display.gpu_acceleration = True
+    assert build_params_from_state(state).settings.compute_backend == 'metal'
+
+
+def test_gui_state_from_params_reads_gpu_acceleration_from_compute_backend() -> None:
+    state = make_state()
+    state.display.gpu_acceleration = True
+    params = build_params_from_state(state)
+
+    restored = state_module.gui_state_from_params(
+        params, film_stock=DEFAULT_FILM_STOCK, print_paper=DEFAULT_PRINT_PAPER
+    )
+
+    assert restored.display.gpu_acceleration is True
+
+
 def test_build_default_gui_state_uses_runtime_defaults() -> None:
     state = build_default_gui_state(
         film_stock=FilmStocks.kodak_gold_200.value,

@@ -115,9 +115,7 @@ class ColorReferenceService:
         based on the black and white reference densities
         cmy_to_log_xyz() must be defined in the scanning stage and passed to convert cmy densities
         """
-        if not self._black_correction and not self._white_correction:
-            return xyz
-        if self._scan_film and self._film.info.type == 'negative':
+        if not self._corrects_xyz():
             return xyz # do not correct negative film scans
         else:
             correction_func, _ = self._correction_fucntion()
@@ -127,18 +125,36 @@ class ColorReferenceService:
             return xyz * scale[:, :, None]
 
 
-    def _correction_fucntion(self):
+    def black_white_xyz_correction_coefficients(self):
+        """Slope and offset of the luminance mapping applied by black_white_xyz_correction,
+        clipped to [0, 1] after mapping, or None when the scan is not corrected."""
+        if not self._corrects_xyz():
+            return None
+        m, q = self._correction_coefficients()
+        return float(np.squeeze(m)), float(np.squeeze(q))
+
+    def _corrects_xyz(self):
+        if not self._black_correction and not self._white_correction:
+            return False
+        if self._scan_film and self._film.info.type == 'negative':
+            return False
+        return True
+
+    def _correction_coefficients(self):
         white_level = self._white_level
         black_level = self._black_level
         if self._black_correction and not self._white_correction:
             white_level = self._y_white
         if self._white_correction and not self._black_correction:
             black_level = self._y_black
-        if self._black_correction or self._white_correction:                           
-            m = (white_level - black_level) / (self._y_white - self._y_black + 1e-10)
-            q = black_level - m * self._y_black
-            def correction_func(y):
-                return np.clip(m * y + q, 0, 1)
+        m = (white_level - black_level) / (self._y_white - self._y_black + 1e-10)
+        q = black_level - m * self._y_black
+        return m, q
+
+    def _correction_fucntion(self):
+        m, q = self._correction_coefficients()
+        def correction_func(y):
+            return np.clip(m * y + q, 0, 1)
         midgray_black_white_corrected = (0.184 - q)/m
         return correction_func, midgray_black_white_corrected
 

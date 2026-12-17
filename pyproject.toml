@@ -35,10 +35,14 @@ dependencies = [
     "imagecodecs>=2026.11.11",
     "tifffile>=2026.4.11",
     "exiv2>=0.19.2",
+    "pyobjc-framework-metal>=11 ; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = [
+    "hypothesis>=6.177.1",
+    "pytest",
+]
 
 [project.scripts]
 spektrafilm = "spektrafilm_gui.app:main"
@@ -60,6 +64,7 @@ include = [
 [tool.setuptools.package-data]
 spektrafilm = [
     "data/**/*",
+    "gpu/shaders/*.metal",
 ]
 spektrafilm_gui = [
     "assets/*",

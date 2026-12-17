@@ -172,6 +172,12 @@ python scripts/regenerate_test_baselines.py
 
 Snapshot files are never updated automatically during pytest runs.
 
+The tests in `tests/gpu/` compare the Metal backend with the CPU pipeline, which serves as the reference: kernel by kernel, for every film and paper profile, and for randomly generated settings and images using `hypothesis`. They are skipped where Metal is not available. The generated cases are the same on every run; to explore new ones, and more of them, set `SPEKTRAFILM_GPU_EXPLORE`:
+
+```bash
+SPEKTRAFILM_GPU_EXPLORE=20 python -m pytest tests/gpu
+```
+
 ## GUI
 When launching the GUI, a `napari` window should appear. Note that `napari` is not color-managed. The way I work is to set the screen and operating system color profile to sRGB, and I set the output color space of the simulation to sRGB. On Windows, the GUI will try to get the display profile and convert the final image for viewing; if successful, this will be indicated in the status bar.
 
@@ -190,6 +196,8 @@ Adjust `exposure_compensation_ev` to change the exposure of the negative. You ca
 
 For fine-tuning halation, adjust `scattering size`, `scattering strength`, `halation size`, and `halation strength`. There are three controls for each, defining the effect on the three color channels (RGB). `scattering size` and `halation size` represent the sigma value for Gaussian blurring. `scattering strength` and `halation strength` refer to the percentage of scattered or halated light.
 `y filter shift` and `m filter shift` are the controls for the virtual yellow and magenta filters of the color enlarger. They are the number of steps shifted from a neutral position, that is, the starting settings that make an 18% gray target photographed with the correct reference illuminant fully neutral in the final print.
+
+On macOS the simulation can run on the GPU: enable `gpu acceleration` in the `display` section, or set `params.settings.compute_backend = "metal"` when using the Python API. The image then goes through the whole pipeline as Metal compute kernels, which is much faster for full-resolution scans. The GPU computes in single precision, so results match the CPU ones to within a small fraction of an 8-bit step rather than exactly, and grain and glare use a different random sequence with the same statistics. The print diffusion filter, upscaling and the transfer functions of some output color spaces still run on the CPU. On other systems, or when Metal is not available, the setting falls back to the CPU with a warning.
 
 There are controls to apply lens blur at several stages of the pipeline, for example in the camera lens, the color enlarger lens, or the scanner. There is also a control for blurring density to simulate diffusion during development, `grain > blur`. The scanner also has sharpness controls via a simple unsharp mask filter.
 

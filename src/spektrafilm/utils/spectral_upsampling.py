@@ -174,6 +174,19 @@ def rgb_to_raw_mallett2019(RGB, sensitivity,
     raw_midgray  = np.einsum('k,km->m', illuminant*0.184, sensitivity) # use 0.184 as midgray reference
     return raw / raw_midgray[1] # normalize with green channel
 
+def mallett2019_matrices(sensitivity, color_space='sRGB', reference_illuminant='D65'):
+    # the two linear steps of rgb_to_raw_mallett2019, around its clipping of negative linear sRGB:
+    # lrgb = rgb_to_srgb @ rgb, raw = srgb_to_raw @ max(lrgb, 0), already normalized to midgray
+    illuminant = standard_illuminant(reference_illuminant)[:]
+    basis_set_with_illuminant = np.array(MALLETT2019_BASIS[:])*np.array(illuminant)[:, None]
+    srgb_of_primaries = colour.RGB_to_RGB(np.eye(3), color_space, 'sRGB',
+                                          apply_cctf_decoding=False,
+                                          apply_cctf_encoding=False)
+    rgb_to_srgb = np.asarray(srgb_of_primaries).T
+    srgb_to_raw = np.nan_to_num(contract('lk,lm->mk', basis_set_with_illuminant, sensitivity))
+    raw_midgray  = np.einsum('k,km->m', illuminant*0.184, sensitivity)
+    return rgb_to_srgb, srgb_to_raw / raw_midgray[1]
+
 ################################################################################
 # Using hanatos irradiance spectra generation
 
@@ -181,10 +194,6 @@ HANATOS2025_SPECTRA_LUT = _load_hanatos2025_spectra_lut()
 
 def compute_hanatos2025_tc_lut(sensitivity, spectra_lut=HANATOS2025_SPECTRA_LUT):
     return contract('ijl,lm->ijm', HANATOS2025_SPECTRA_LUT, sensitivity)
-
-def _normalize_raw_to_midgray(raw, midgray_spectrum, sensitivity):
-    raw_midgray = np.einsum('k,km->m', midgray_spectrum, sensitivity)
-    return raw / raw_midgray[1]
 
 def rgb_to_raw_hanatos2025(rgb, sensitivity,
                            color_space, apply_cctf_decoding, reference_illuminant, tc_lut=None):
@@ -209,6 +218,10 @@ def rgb_to_raw_hanatos2025(rgb, sensitivity,
         raw = apply_lut_cubic_2d(tc_lut, tc_raw)
         raw *= b[...,None] # scale the raw back with the scale factor
 
+    return raw / hanatos2025_midgray_normalization(sensitivity, color_space, reference_illuminant)
+
+def hanatos2025_midgray_normalization(sensitivity, color_space, reference_illuminant):
+    # green raw exposure of an 18.4% gray, used to normalize the film exposure
     midgray_rgb = np.array([[[0.184]*3]])
     midgray_spectrum = rgb_to_smooth_spectrum(
         midgray_rgb,
@@ -216,7 +229,17 @@ def rgb_to_raw_hanatos2025(rgb, sensitivity,
         apply_cctf_decoding=False,
         reference_illuminant=reference_illuminant,
     )
-    return _normalize_raw_to_midgray(raw, midgray_spectrum, sensitivity)
+    raw_midgray = np.einsum('k,km->m', midgray_spectrum, sensitivity)
+    return raw_midgray[1]
+
+def hanatos2025_rgb_to_xyz_matrix(color_space, reference_illuminant):
+    # 3x3 matrix of the linear part of _rgb_to_tc_b: xyz = matrix @ rgb
+    illu_xy = _illuminant_to_xy(reference_illuminant)
+    xyz_of_primaries = colour.RGB_to_XYZ(np.eye(3), colourspace=color_space,
+                                         apply_cctf_decoding=False,
+                                         illuminant=illu_xy,
+                                         chromatic_adaptation_transform='CAT02')
+    return np.asarray(xyz_of_primaries).T
 
 def rgb_to_smooth_spectrum(rgb, color_space, apply_cctf_decoding, reference_illuminant):
     # direct interpolation of the spectra lut, to be used only for smooth spectra close to white

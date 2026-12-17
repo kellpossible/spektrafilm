@@ -5,13 +5,13 @@ import copy
 from PIL.ImageQt import rgb
 import numpy as np
 
+from spektrafilm.runtime.backends import resolve_compute_backend
 from spektrafilm.runtime.services import (
     EnlargerService,
     ResizingService,
     SpectralLUTService,
     ColorReferenceService,
 )
-from spektrafilm.runtime.stages import FilmingStage, PrintingStage, ScanningStage
 
 
 
@@ -45,7 +45,10 @@ class SimulationPipeline:
                                                               self.io)
 
         
-        self._filming_stage = FilmingStage(
+        self._backend = resolve_compute_backend(self.settings.compute_backend)
+        self.compute_backend = self._backend.name # backend in use, 'cpu' when the requested one is unavailable
+
+        self._filming_stage = self._backend.filming_stage(
             self.film,
             self.film_render,
             self.camera,
@@ -56,7 +59,7 @@ class SimulationPipeline:
             self._enlarger_service, # to compute and save density spectral midgray to balance print
             self._color_reference_service,
         )
-        self._printing_stage = PrintingStage(
+        self._printing_stage = self._backend.printing_stage(
             self.film,
             self.film_render,
             self.print,
@@ -68,7 +71,7 @@ class SimulationPipeline:
             self._resize_service, # to get pixel size um for diffusion filter
             self._color_reference_service,
         )
-        self._scanning_stage = ScanningStage(
+        self._scanning_stage = self._backend.scanning_stage(
             self.film,
             self.film_render,
             self.print,
@@ -88,11 +91,12 @@ class SimulationPipeline:
 
     def process(self, image):
         """Process an image through the simulation pipeline."""
-        if self.debug.debug_mode == 'off':
-            image = self._pipeline(image)
-        else:
-            image = self._pipeline_debug(image)
-        return image
+        with self._backend.session():
+            if self.debug.debug_mode == 'off':
+                image = self._pipeline(image)
+            else:
+                image = self._pipeline_debug(image)
+            return self._backend.to_numpy(image)
     
     def update(self, params):
         """Update params and re-initialize stages that depend on them."""

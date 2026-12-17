@@ -177,6 +177,10 @@ GUI_WIDGET_SPECS = {
             max_value=1,
             step=0.01,
         ),
+        "gpu_acceleration": WidgetSpec(
+            label="GPU acceleration",
+            tooltip="Compute the simulation on the GPU with Metal (macOS only). Results match the CPU within single precision; grain and glare use a different random sequence.",
+        ),
         "preview_max_size": WidgetSpec(
             label="Preview max size",
             tooltip="max size of the long edge of the preview image in pixels",

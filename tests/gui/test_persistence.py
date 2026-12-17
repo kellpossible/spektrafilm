@@ -93,3 +93,21 @@ def test_gui_state_from_dict_uses_default_for_missing_optional_display_field() -
     restored = gui_state_from_dict(data)
 
     assert restored.display.output_interpolation == 'spline36'
+
+
+def test_gui_state_saved_before_gpu_acceleration_existed_loads_with_it_disabled() -> None:
+    data = gui_state_to_dict(PROJECT_DEFAULT_GUI_STATE)
+    del data['display']['gpu_acceleration']
+
+    restored = gui_state_from_dict(data)
+
+    assert restored.display.gpu_acceleration is False
+
+
+def test_gui_state_round_trip_preserves_gpu_acceleration() -> None:
+    state = gui_state_from_dict(gui_state_to_dict(PROJECT_DEFAULT_GUI_STATE))
+    state.display.gpu_acceleration = True
+
+    restored = gui_state_from_dict(gui_state_to_dict(state))
+
+    assert restored.display.gpu_acceleration is True

@@ -51,7 +51,8 @@ class ScanningStage:
 
     # private methods
 
-    def _density_to_rgb(self, density_channels: np.ndarray, *, use_lut: bool) -> np.ndarray:
+    def _scan_setup(self):
+        """Glare, density range of the scanned medium, and the XYZ of the viewing illuminant."""
         if self._io.scan_film:
             glare = None
             density_min = -np.array(self._film_render.grain.density_min)
@@ -64,6 +65,11 @@ class ScanningStage:
             scan_illuminant = standard_illuminant(self._print.info.viewing_illuminant)
             
         normalization = np.sum(scan_illuminant * STANDARD_OBSERVER_CMFS[:, 1], axis=0)
+        illuminant_xyz = contract("k,kl->l", scan_illuminant, STANDARD_OBSERVER_CMFS[:]) / normalization
+        return glare, density_min, density_max, illuminant_xyz
+
+    def _density_to_rgb(self, density_channels: np.ndarray, *, use_lut: bool) -> np.ndarray:
+        glare, density_min, density_max, illuminant_xyz = self._scan_setup()
 
         log_xyz = self._lut_service.spectral_compute(
             density_channels,
@@ -75,7 +81,6 @@ class ScanningStage:
         )
         xyz = 10 ** log_xyz
         xyz = self._color_reference_service.black_white_xyz_correction(xyz)
-        illuminant_xyz = contract("k,kl->l", scan_illuminant, STANDARD_OBSERVER_CMFS[:]) / normalization
         illuminant_xy = colour.XYZ_to_xy(illuminant_xyz)
         xyz = add_glare(xyz, illuminant_xyz, glare)
         return colour.XYZ_to_RGB(
@@ -85,7 +90,8 @@ class ScanningStage:
             illuminant=illuminant_xy,
         )
 
-    def _return_callable_cmy_to_log_xyz(self):
+    def _scan_spectral_terms(self):
+        """Dye densities of the scanned medium, viewing illuminant and its luminance."""
         if self._io.scan_film:
             channel_density = self._film.data.channel_density
             base_density = self._film.data.base_density
@@ -96,6 +102,10 @@ class ScanningStage:
             scan_illuminant = standard_illuminant(self._print.info.viewing_illuminant)
             
         normalization = np.sum(scan_illuminant * STANDARD_OBSERVER_CMFS[:, 1], axis=0)
+        return channel_density, base_density, scan_illuminant, normalization
+
+    def _return_callable_cmy_to_log_xyz(self):
+        channel_density, base_density, scan_illuminant, normalization = self._scan_spectral_terms()
 
         def cmy_to_log_xyz(density_cmy: np.ndarray) -> np.ndarray:
             density_spectral = compute_density_spectral(

@@ -125,6 +125,7 @@ class DisplayState:
     white_padding: float
     preview_max_size: int
     output_interpolation: str = 'spline36'
+    gpu_acceleration: bool = False
 
 
 @dataclass(slots=True)
@@ -264,6 +265,7 @@ def gui_state_from_params(
             output_interpolation='spline36',
             white_padding=0.03,
             preview_max_size=params.settings.preview_max_size,
+            gpu_acceleration=params.settings.compute_backend == 'metal',
         ),
     )
 

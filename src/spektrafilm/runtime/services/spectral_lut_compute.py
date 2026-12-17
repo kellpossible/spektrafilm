@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Callable
 import numpy as np
 
-from spektrafilm.utils.lut import compute_with_lut
+from spektrafilm.utils.lut import _create_lut_3d, compute_with_lut
 from spektrafilm.utils.spectral_upsampling import compute_hanatos2025_tc_lut
 from spektrafilm.utils.timings import timeit
 
@@ -87,6 +87,37 @@ class SpectralLUTService:
                 raise RuntimeError('LUT computation did not produce an output')
             return data_out
         return spectral_calculation(cmy_data)
+
+    @timeit("spectral_lut")
+    def spectral_lut(self,
+        spectral_calculation: Callable,
+        data_min,
+        data_max,
+        *,
+        memory: str,
+    ):
+        """Return the 3D LUT of spectral_calculation over [data_min, data_max].
+
+        memory is 'enlarger' or 'scanner'. As in spectral_compute, the LUT kept
+        in that memory is reused while spectral_calculation gives the same
+        results on the test values, and replaced otherwise.
+        """
+        if memory not in ('enlarger', 'scanner'):
+            raise ValueError("memory must be 'enlarger' or 'scanner'")
+        test_results = spectral_calculation(np.array(self._cmy_test_values))
+        lut_memory = getattr(self, f'{memory}_lut_memory')
+        test_results_memory = getattr(self, f'_{memory}_test_results_memory')
+        if (
+            lut_memory is not None
+            and test_results_memory is not None
+            and np.array_equal(test_results, test_results_memory)
+        ):
+            return lut_memory
+
+        lut = _create_lut_3d(spectral_calculation, data_min, data_max, self._lut_resolution)
+        setattr(self, f'{memory}_lut_memory', lut)
+        setattr(self, f'_{memory}_test_results_memory', np.array(test_results, copy=True))
+        return lut
 
     @timeit("get_filming_tc_lut")
     def get_filming_tc_lut(self, sensitivity):

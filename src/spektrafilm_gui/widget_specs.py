@@ -421,7 +421,7 @@ GUI_BUTTON_SPECS = {
     ),
     "save": ButtonSpec(
         text="SAVE",
-        tooltip="Save the current output layer to an image file",
+        tooltip="Save a full-resolution scan with the current settings to an image file. The scan is computed first unless the output shown is already an up to date scan.",
         preserve_case=True,
     ),
 }

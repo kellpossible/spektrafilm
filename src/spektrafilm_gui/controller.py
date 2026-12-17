@@ -26,7 +26,7 @@ from spektrafilm_gui.persistence import (
     save_dialog_extension,
     save_gui_state_to_path,
 )
-from spektrafilm_gui.state import PROJECT_DEFAULT_GUI_STATE, digest_after_selection, gui_state_from_params
+from spektrafilm_gui.state import PROJECT_DEFAULT_GUI_STATE, clone_gui_state, digest_after_selection, gui_state_from_params
 from spektrafilm_gui.napari_layout import dialog_parent, reset_viewer_camera, set_canvas_background, set_status
 from spektrafilm_gui.options import SavingBitDepths
 from spektrafilm_gui.params_mapper import build_params_from_state
@@ -210,6 +210,28 @@ class OutputProvenance:
     print_paper: str | None = None
 
 
+def _scan_settings(state):
+    """The settings that decide the pixels of a scan.
+
+    States with equal scan settings give the same scan, up to the randomness
+    of grain. Settings of the display and of the saved file are set aside; a
+    setting left in by mistake only costs a scan that was not needed.
+    """
+    settings = clone_gui_state(state)
+    simulation = settings.simulation
+    simulation.saving_color_space = ''
+    simulation.saving_cctf_encoding = False
+    simulation.saving_bit_depth = ''
+    simulation.saving_quality = 0
+    simulation.auto_preview = False
+    display = settings.display
+    display.use_display_transform = False
+    display.gray_18_canvas = False
+    display.white_padding = 0.0
+    display.output_interpolation = ''
+    return settings
+
+
 class GuiController:
     def __init__(self, *, viewer: napari.Viewer, widgets: WidgetBundle):
         self._viewer = viewer
@@ -235,6 +257,14 @@ class GuiController:
         self._current_input_is_raw = False
         self._active_simulation_provenance = OutputProvenance()
         self._output_provenance = OutputProvenance()
+        # Settings and input of the scan being computed, if it is a scan.
+        self._active_scan_settings = None
+        self._active_scan_input: np.ndarray | None = None
+        # Settings of the scan in the output layer. None when the output is a
+        # preview, or a scan of an input that has been replaced since.
+        self._output_scan_settings = None
+        # File and settings of a save waiting for its scan to finish.
+        self._pending_save: tuple[str, object] | None = None
 
     def show_startup_placeholder(self) -> None:
         if self._white_border_layer() is not None:
@@ -331,6 +361,7 @@ class GuiController:
         )
         self._apply_profile_sync_state(synced_state)
         self._next_runtime_digest_applies_stock_specifics = True
+        self._output_scan_settings = None
 
     def apply_film_profile_defaults(self, film_stock: str) -> None:
         self.apply_profile_defaults(film_stock)
@@ -390,9 +421,16 @@ class GuiController:
         return False
 
     def save_output_layer(self) -> None:
-        output_layer = self._output_layer()
-        if output_layer is None:
-            QMessageBox.warning(dialog_parent(self._viewer), 'Save output', 'Run a simulation before saving the output layer.')
+        """Save a full-resolution scan made with the current settings.
+
+        The scan in the output layer is saved when it is up to date. Otherwise,
+        for instance when the output is a preview, the scan is computed first.
+        """
+        if self._active_simulation_worker is not None:
+            set_status(self._viewer, 'Simulation already running')
+            return
+        if self._current_input_image is None:
+            QMessageBox.warning(dialog_parent(self._viewer), 'Save output', 'Load an input image before saving.')
             return
 
         filepath = self._ask_output_path()
@@ -400,6 +438,29 @@ class GuiController:
             return
 
         gui_state = collect_gui_state(widgets=self._widgets)
+        if self._output_is_current_scan(gui_state):
+            self._save_output(filepath, gui_state)
+            return
+
+        self._pending_save = (filepath, gui_state)
+        if not self._start_simulation(source_layer_name=INPUT_LAYER_NAME, mode_label='Scan'):
+            self._pending_save = None
+            return
+        set_status(self._viewer, 'Scanning at full resolution before saving...', timeout_ms=0)
+
+    def _output_is_current_scan(self, gui_state) -> bool:
+        return (
+            self._output_scan_settings is not None
+            and self._output_layer_float_data() is not None
+            and self._output_scan_settings == _scan_settings(gui_state)
+        )
+
+    def _save_output(self, filepath: str, gui_state) -> None:
+        """Write the output layer to ``filepath`` with the saving settings of ``gui_state``."""
+        output_layer = self._output_layer()
+        if output_layer is None:
+            return
+
         float_image_data = self._output_layer_float_data()
         if float_image_data is None:
             image_data = runtime.normalized_image_data(np.asarray(output_layer.data)[..., :3])
@@ -595,6 +656,8 @@ class GuiController:
             input_color_space=state.input_image.input_color_space,
             apply_cctf_decoding=state.input_image.apply_cctf_decoding,
         )
+        if image is not self._current_input_image:
+            self._output_scan_settings = None
         self._current_input_image = image
         self._current_preview_image = preview_image
         self._layers.set_or_add_input_preview_layer(
@@ -791,17 +854,21 @@ class GuiController:
             settings.preview_mode = source_layer_name == INPUT_PREVIEW_LAYER_NAME
         return params
 
-    def _start_simulation(self, *, source_layer_name: str, mode_label: str, report_status: bool = True) -> None:
+    def _start_simulation(self, *, source_layer_name: str, mode_label: str, report_status: bool = True) -> bool:
+        """Start a simulation in the background. Returns whether it was started."""
         if self._active_simulation_worker is not None:
             set_status(self._viewer, 'Simulation already running')
-            return
+            return False
 
         image_data = self._simulation_input_image(source_layer_name=source_layer_name)
         if image_data is None:
             QMessageBox.warning(dialog_parent(self._viewer), 'Run simulation', 'Load an input image before running the simulation.')
-            return
+            return False
 
         state = collect_gui_state(widgets=self._widgets)
+        is_scan = source_layer_name == INPUT_LAYER_NAME
+        self._active_scan_settings = _scan_settings(state) if is_scan else None
+        self._active_scan_input = image_data if is_scan else None
         self._sync_white_border(white_padding=state.display.white_padding)
         params = self._configure_simulation_params(
             build_params_from_state(state),
@@ -828,6 +895,7 @@ class GuiController:
         if report_status:
             set_status(self._viewer, f'Computing {mode_label.lower()}...', timeout_ms=0)
         self._thread_pool.start(worker)
+        return True
 
     def _on_simulation_finished(self, result: SimulationResult) -> None:
         report_status = self._active_simulation_reports_status
@@ -836,6 +904,12 @@ class GuiController:
         self._active_simulation_reports_status = True
         self._set_simulation_controls_enabled(True)
         self._output_provenance = self._active_simulation_provenance
+        # A scan of an input that was replaced meanwhile is not a scan of the current one.
+        scanned_current_input = self._active_scan_input is not None and self._active_scan_input is self._current_input_image
+        self._output_scan_settings = self._active_scan_settings if scanned_current_input else None
+        self._active_scan_settings = None
+        self._active_scan_input = None
+        pending_save, self._pending_save = self._pending_save, None
         self._set_or_add_output_layer(
             result.display_image,
             float_image=result.float_image,
@@ -843,7 +917,9 @@ class GuiController:
             output_cctf_encoding=True,
             use_display_transform=result.use_display_transform,
         )
-        if report_status:
+        if pending_save is not None:
+            self._save_output(*pending_save)
+        elif report_status:
             set_status(self._viewer, f'{result.mode_label} completed. {result.status_message}')
         self._replay_pending_auto_preview()
 
@@ -852,9 +928,12 @@ class GuiController:
         mode_label = self._active_simulation_label or 'Simulation'
         self._active_simulation_label = None
         self._active_simulation_reports_status = True
+        self._active_scan_settings = None
+        self._active_scan_input = None
+        pending_save, self._pending_save = self._pending_save, None
         self._set_simulation_controls_enabled(True)
         QMessageBox.critical(dialog_parent(self._viewer), 'Run simulation', f'Simulation failed.\n\n{message}')
-        set_status(self._viewer, f'{mode_label} failed')
+        set_status(self._viewer, f'{mode_label} failed' + (', output not saved' if pending_save is not None else ''))
         self._replay_pending_auto_preview()
 
     def _set_simulation_controls_enabled(self, enabled: bool) -> None:
@@ -888,6 +967,7 @@ class GuiController:
             use_display_transform=state.display.use_display_transform,
         )
         self._output_provenance = self._provenance_for_state(state)
+        self._output_scan_settings = None
         self._set_or_add_output_layer(
             scan_display,
             float_image=scan,

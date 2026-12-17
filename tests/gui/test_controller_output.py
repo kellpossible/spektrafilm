@@ -47,11 +47,16 @@ def _configure_save_output(
     *,
     dialog_result: tuple[str, str] = ('output.png', 'PNG (*.png)'),
     remembered_extension: str = '',
+    output_is_current_scan: bool = True,
 ) -> None:
     def fake_get_save_file_name(parent, title, initial, file_filter, selected_filter):
         captured['dialog'] = {'initial': initial, 'filters': file_filter, 'selected_filter': selected_filter}
         return dialog_result
 
+    # The output layer holds a scan of the loaded input made with these settings,
+    # or a preview of it.
+    controller._current_input_image = np.zeros((4, 4, 3), dtype=np.float32)
+    controller._output_scan_settings = controller_module._scan_settings(gui_state) if output_is_current_scan else None
     monkeypatch.setattr(controller, '_output_layer', lambda: output_layer)
     monkeypatch.setattr(controller_module, 'dialog_parent', lambda viewer: None)
     monkeypatch.setattr(controller_module, 'set_status', lambda viewer, message: captured.setdefault('status', message))
@@ -744,3 +749,404 @@ def test_sync_display_transform_availability_unchecks_when_profile_missing(monke
 
     assert available is False
     assert toggle.checked is False
+
+class _SaveScanHarness:
+    """A controller with a loaded input, driven without a thread pool or a viewer."""
+
+    def __init__(self, monkeypatch, *, dialog_result: tuple[str, str] = ('scan.png', 'PNG (*.png)')) -> None:
+        self.gui_state = make_test_controller_gui_state()
+        self.gui_state.simulation.output_color_space = 'sRGB'
+        self.gui_state.simulation.saving_color_space = 'sRGB'
+        self.gui_state.simulation.saving_cctf_encoding = True
+        self.captured: dict[str, object] = {}
+        self.started: list[object] = []
+        self.statuses: list[str] = []
+        self.warnings: list[str] = []
+        self.errors: list[str] = []
+        self.layer: FakeLayer | None = None
+        self.input_image = np.full((8, 12, 3), 0.25, dtype=np.float32)
+        self.preview_image = np.full((2, 3, 3), 0.25, dtype=np.float32)
+
+        simulation_section = SimpleNamespace(preview_button=None, scan_button=None, save_button=None)
+        controller = GuiController(viewer=object(), widgets=SimpleNamespace(simulation=simulation_section))
+        controller._current_input_image = self.input_image
+        controller._current_preview_image = self.preview_image
+        self.controller = controller
+
+        def fake_set_or_add_output_layer(image, *, float_image, output_color_space, output_cctf_encoding, use_display_transform):
+            self.layer = _make_output_layer(
+                np.asarray(float_image),
+                output_color_space=output_color_space,
+                output_cctf_encoding=output_cctf_encoding,
+                output_display_transform=use_display_transform,
+            )
+
+        def fake_get_save_file_name(parent, title, initial, file_filter, selected_filter):
+            self.captured['dialog_shown'] = self.captured.get('dialog_shown', 0) + 1
+            return dialog_result
+
+        def fake_save_image_with_metadata(filepath, image_data, *, save_image, **metadata) -> list[str]:
+            self.captured.setdefault('saves', []).append((filepath, np.asarray(image_data).copy(), metadata))
+            return []
+
+        monkeypatch.setattr(controller, '_output_layer', lambda: self.layer)
+        monkeypatch.setattr(controller, '_set_or_add_output_layer', fake_set_or_add_output_layer)
+        monkeypatch.setattr(controller, '_sync_white_border', lambda *, white_padding: None)
+        monkeypatch.setattr(controller._thread_pool, 'start', self.started.append)
+        monkeypatch.setattr(controller_module, 'collect_gui_state', lambda *, widgets: controller_module.clone_gui_state(self.gui_state))
+        monkeypatch.setattr(controller_module, 'build_params_from_state', lambda state: object())
+        monkeypatch.setattr(controller_module, 'dialog_parent', lambda viewer: None)
+        monkeypatch.setattr(controller_module, 'set_status', lambda viewer, message, timeout_ms=5000: self.statuses.append(message))
+        monkeypatch.setattr(controller_module, 'load_dialog_dir', lambda key: '')
+        monkeypatch.setattr(controller_module, 'save_dialog_dir', lambda key, directory: None)
+        monkeypatch.setattr(controller_module, 'load_dialog_extension', lambda key: '')
+        monkeypatch.setattr(controller_module, 'save_dialog_extension', lambda key, extension: None)
+        monkeypatch.setattr(controller_module.QFileDialog, 'getSaveFileName', staticmethod(fake_get_save_file_name))
+        monkeypatch.setattr(controller_module, 'save_image_with_metadata', fake_save_image_with_metadata)
+        monkeypatch.setattr(
+            controller_module.QMessageBox,
+            'warning',
+            staticmethod(lambda parent, title, message: self.warnings.append(message)),
+        )
+        monkeypatch.setattr(
+            controller_module.QMessageBox,
+            'critical',
+            staticmethod(lambda parent, title, message: self.errors.append(message)),
+        )
+
+    @property
+    def saves(self) -> list[tuple[str, np.ndarray, dict[str, object]]]:
+        return self.captured.get('saves', [])
+
+    def finish_simulation(self, mode_label: str, value: float) -> None:
+        """Deliver the result of the simulation that was started last."""
+        shape = self.input_image.shape if mode_label == 'Scan' else self.preview_image.shape
+        self.controller._on_simulation_finished(
+            controller_module.SimulationResult(
+                mode_label=mode_label,
+                display_image=np.zeros(shape, dtype=np.uint8),
+                float_image=np.full(shape, value, dtype=np.float32),
+                output_color_space='sRGB',
+                use_display_transform=False,
+                status_message='',
+            )
+        )
+
+    def run_preview(self, value: float = 0.5) -> None:
+        self.controller.run_preview()
+        self.finish_simulation('Preview', value)
+
+    def run_scan(self, value: float = 0.5) -> None:
+        self.controller.run_scan()
+        self.finish_simulation('Scan', value)
+
+    def started_requests(self) -> list[object]:
+        return [worker._request for worker in self.started]
+
+
+def test_saving_a_preview_scans_at_full_resolution_first(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.run_preview(0.5)
+    harness.started.clear()
+    harness.statuses.clear()
+
+    harness.controller.save_output_layer()
+
+    # The file is asked for first, then the full-resolution input is scanned.
+    assert harness.captured['dialog_shown'] == 1
+    assert [request.mode_label for request in harness.started_requests()] == ['Scan']
+    assert harness.started_requests()[0].image.shape == harness.input_image.shape
+    assert harness.saves == []
+    assert harness.statuses[-1] == 'Scanning at full resolution before saving...'
+
+    harness.finish_simulation('Scan', 0.75)
+
+    assert len(harness.saves) == 1
+    saved_path, saved_image, _metadata = harness.saves[0]
+    assert saved_path == 'scan.png'
+    assert saved_image.shape == harness.input_image.shape
+    np.testing.assert_allclose(saved_image, 0.75)
+    assert harness.statuses[-1] == 'Saved output image to scan.png as 8 bit PNG'
+    assert harness.controller._pending_save is None
+
+
+def test_saving_before_any_simulation_scans_first(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+
+    harness.controller.save_output_layer()
+    harness.finish_simulation('Scan', 0.75)
+
+    assert harness.warnings == []
+    assert [request.mode_label for request in harness.started_requests()] == ['Scan']
+    np.testing.assert_allclose(harness.saves[0][1], 0.75)
+
+
+def test_saving_an_up_to_date_scan_does_not_scan_again(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.run_scan(0.6)
+    harness.started.clear()
+
+    harness.controller.save_output_layer()
+
+    assert harness.started == []
+    assert len(harness.saves) == 1
+    np.testing.assert_allclose(harness.saves[0][1], 0.6)
+    assert harness.statuses[-1] == 'Saved output image to scan.png as 8 bit PNG'
+
+
+@pytest.mark.parametrize(
+    ('section', 'field', 'value'),
+    [
+        ('simulation', 'exposure_compensation_ev', 1.5),
+        ('simulation', 'film_stock', 'kodak_portra_400'),
+        ('simulation', 'scan_film', True),
+        ('simulation', 'output_color_space', 'Display P3'),
+        ('simulation', 'scan_unsharp_mask', (1.0, 2.0)),
+        ('grain', 'active', None),
+        ('halation', 'active', None),
+        ('input_image', 'crop', None),
+        ('input_image', 'upscale_factor', 2.0),
+        ('display', 'gpu_acceleration', None),
+    ],
+)
+def test_saving_scans_again_after_a_setting_that_changes_the_image(monkeypatch, section: str, field: str, value) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.run_scan(0.6)
+    harness.started.clear()
+    state_section = getattr(harness.gui_state, section)
+    # ``None`` flips a checkbox.
+    setattr(state_section, field, (not getattr(state_section, field)) if value is None else value)
+
+    harness.controller.save_output_layer()
+
+    assert [request.mode_label for request in harness.started_requests()] == ['Scan']
+    assert harness.saves == []
+    harness.finish_simulation('Scan', 0.9)
+    np.testing.assert_allclose(harness.saves[0][1], 0.9)
+
+
+@pytest.mark.parametrize(
+    ('section', 'field', 'value'),
+    [
+        ('simulation', 'saving_cctf_encoding', False),
+        ('simulation', 'saving_bit_depth', '16 bit'),
+        ('simulation', 'saving_quality', 50),
+        ('simulation', 'auto_preview', None),
+        ('display', 'use_display_transform', None),
+        ('display', 'gray_18_canvas', None),
+        ('display', 'white_padding', 0.2),
+        ('display', 'output_interpolation', 'nearest'),
+    ],
+)
+def test_saving_keeps_the_scan_after_a_setting_that_leaves_the_image_alone(monkeypatch, section: str, field: str, value) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.run_scan(0.6)
+    harness.started.clear()
+    state_section = getattr(harness.gui_state, section)
+    setattr(state_section, field, (not getattr(state_section, field)) if value is None else value)
+    monkeypatch.setattr(controller_module.colour, 'RGB_to_RGB', lambda image_data, *args, **kwargs: image_data)
+
+    harness.controller.save_output_layer()
+
+    assert harness.started == []
+    assert len(harness.saves) == 1
+    np.testing.assert_allclose(harness.saves[0][1], 0.6)
+
+
+def test_saving_applies_a_changed_saving_colour_space_to_the_existing_scan(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.run_scan(0.6)
+    harness.started.clear()
+    harness.gui_state.simulation.saving_color_space = 'Display P3'
+    conversions: list[tuple[str, str]] = []
+
+    def fake_rgb_to_rgb(image_data, input_color_space, output_color_space, **kwargs):
+        conversions.append((input_color_space, output_color_space))
+        return image_data + 0.1
+
+    monkeypatch.setattr(controller_module.colour, 'RGB_to_RGB', fake_rgb_to_rgb)
+
+    harness.controller.save_output_layer()
+
+    assert harness.started == []
+    assert conversions == [('sRGB', 'Display P3')]
+    np.testing.assert_allclose(harness.saves[0][1], 0.7)
+    assert harness.saves[0][2]['color_space'] == 'Display P3'
+
+
+def test_a_preview_after_a_scan_means_saving_scans_again(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.run_scan(0.6)
+    harness.run_preview(0.5)
+    harness.started.clear()
+
+    harness.controller.save_output_layer()
+
+    assert [request.mode_label for request in harness.started_requests()] == ['Scan']
+    assert harness.saves == []
+
+
+def _stub_preview_cache(monkeypatch, controller: GuiController) -> None:
+    monkeypatch.setattr(controller, '_resize_for_preview', lambda image, *, max_size: image[:2, :3])
+    monkeypatch.setattr(
+        controller,
+        '_prepare_input_color_preview_image',
+        lambda image, *, input_color_space, apply_cctf_decoding: image,
+    )
+    monkeypatch.setattr(controller, '_layers', SimpleNamespace(set_or_add_input_preview_layer=lambda *args, **kwargs: None))
+
+
+def test_loading_another_input_means_saving_scans_again(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.run_scan(0.6)
+    harness.started.clear()
+    _stub_preview_cache(monkeypatch, harness.controller)
+    new_input = np.full((8, 12, 3), 0.4, dtype=np.float32)
+
+    harness.controller._update_preview_cache(new_input, home_input_stack=False, hide_output=True)
+    harness.controller.save_output_layer()
+
+    assert [request.mode_label for request in harness.started_requests()] == ['Scan']
+    assert harness.started_requests()[0].image is not harness.input_image
+    np.testing.assert_allclose(harness.started_requests()[0].image, 0.4)
+    assert harness.saves == []
+
+
+def test_refreshing_the_preview_of_the_same_input_keeps_the_scan(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.run_scan(0.6)
+    harness.started.clear()
+    _stub_preview_cache(monkeypatch, harness.controller)
+
+    harness.controller.refresh_preview_cache()
+    harness.controller.save_output_layer()
+
+    assert harness.started == []
+    assert len(harness.saves) == 1
+
+
+def test_an_input_replaced_during_a_scan_is_not_treated_as_scanned(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    _stub_preview_cache(monkeypatch, harness.controller)
+
+    harness.controller.run_scan()
+    harness.controller._update_preview_cache(np.full((8, 12, 3), 0.4, dtype=np.float32), home_input_stack=False, hide_output=True)
+    harness.finish_simulation('Scan', 0.6)
+    harness.started.clear()
+    harness.controller.save_output_layer()
+
+    assert [request.mode_label for request in harness.started_requests()] == ['Scan']
+    assert harness.saves == []
+
+
+def test_reapplying_profile_defaults_means_saving_scans_again(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.run_scan(0.6)
+    harness.started.clear()
+    monkeypatch.setattr(controller_module, 'digest_after_selection', lambda params: params)
+    monkeypatch.setattr(controller_module, 'gui_state_from_params', lambda params, *, film_stock, print_paper: object())
+    monkeypatch.setattr(harness.controller, '_apply_profile_sync_state', lambda synced_state: None)
+
+    harness.controller.apply_profile_defaults(harness.gui_state.simulation.film_stock)
+    harness.controller.save_output_layer()
+
+    assert [request.mode_label for request in harness.started_requests()] == ['Scan']
+
+
+def test_cancelling_the_save_dialog_does_not_scan(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch, dialog_result=('', ''))
+    harness.run_preview(0.5)
+    harness.started.clear()
+
+    harness.controller.save_output_layer()
+
+    assert harness.started == []
+    assert harness.saves == []
+    assert harness.controller._pending_save is None
+
+
+def test_saving_without_an_input_image_asks_for_one(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.controller._current_input_image = None
+
+    harness.controller.save_output_layer()
+
+    assert harness.warnings == ['Load an input image before saving.']
+    assert 'dialog_shown' not in harness.captured
+    assert harness.started == []
+
+
+def test_saving_while_a_simulation_runs_is_refused(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.controller.run_preview()
+
+    harness.controller.save_output_layer()
+
+    assert harness.statuses[-1] == 'Simulation already running'
+    assert 'dialog_shown' not in harness.captured
+    assert len(harness.started) == 1
+
+
+def test_a_failed_scan_saves_nothing(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.run_preview(0.5)
+
+    harness.controller.save_output_layer()
+    harness.controller._on_simulation_failed('RuntimeError: out of memory')
+
+    assert harness.saves == []
+    assert harness.errors == ['Simulation failed.\n\nRuntimeError: out of memory']
+    assert harness.statuses[-1] == 'Scan failed, output not saved'
+    assert harness.controller._pending_save is None
+
+    # The next scan is an ordinary one: it does not save.
+    harness.run_scan(0.6)
+    assert harness.saves == []
+
+
+def test_a_failed_scan_that_was_not_for_saving_reports_only_the_failure(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+
+    harness.controller.run_scan()
+    harness.controller._on_simulation_failed('RuntimeError: boom')
+
+    assert harness.statuses[-1] == 'Scan failed'
+
+
+def test_the_save_uses_the_saving_settings_chosen_when_save_was_pressed(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+    harness.gui_state.simulation.saving_bit_depth = '16 bit'
+    harness.run_preview(0.5)
+
+    harness.controller.save_output_layer()
+    harness.gui_state.simulation.saving_bit_depth = '8 bit'
+    harness.gui_state.simulation.saving_quality = 10
+    harness.finish_simulation('Scan', 0.75)
+
+    assert harness.saves[0][2]['bit_depth'] == 16
+    assert harness.saves[0][2]['quality'] == 98
+    assert harness.statuses[-1] == 'Saved output image to scan.png as 16 bit PNG'
+
+
+def test_an_ordinary_scan_reports_completion_and_does_not_save(monkeypatch) -> None:
+    harness = _SaveScanHarness(monkeypatch)
+
+    harness.run_scan(0.6)
+
+    assert harness.saves == []
+    assert harness.statuses[-1] == 'Scan completed. '
+
+
+def test_a_preview_of_a_small_input_is_still_not_a_scan(monkeypatch) -> None:
+    # An input no larger than the preview size is previewed at full size, but
+    # a preview leaves out grain and other effects of the scan.
+    harness = _SaveScanHarness(monkeypatch)
+    harness.preview_image = harness.input_image
+    harness.controller._current_preview_image = harness.input_image
+    harness.run_preview(0.5)
+    harness.started.clear()
+
+    harness.controller.save_output_layer()
+
+    assert [request.mode_label for request in harness.started_requests()] == ['Scan']
+    assert harness.saves == []

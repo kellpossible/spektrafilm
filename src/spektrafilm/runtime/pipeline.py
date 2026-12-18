@@ -9,7 +9,6 @@ from spektrafilm.runtime.backends import resolve_compute_backend
 from spektrafilm.utils.cancellation import raise_if_cancelled
 from spektrafilm.runtime.services import (
     EnlargerService,
-    ResizingService,
     SpectralLUTService,
     ColorReferenceService,
 )
@@ -35,7 +34,10 @@ class SimulationPipeline:
 
         self.timings = {}
 
-        self._resize_service = ResizingService(self.io, self.camera.film_format_mm)
+        self._backend = resolve_compute_backend(self.settings.compute_backend)
+        self.compute_backend = self._backend.name # backend in use, 'cpu' when the requested one is unavailable
+
+        self._resize_service = self._backend.resizing_service(self.io, self.camera.film_format_mm)
         if not update_params:
             self._lut_service = SpectralLUTService(self.settings.lut_resolution)
         self._enlarger_service = EnlargerService(self.enlarger)
@@ -45,9 +47,6 @@ class SimulationPipeline:
                                                               self.scanner.black_level, self.scanner.white_level,
                                                               self.io)
 
-        
-        self._backend = resolve_compute_backend(self.settings.compute_backend)
-        self.compute_backend = self._backend.name # backend in use, 'cpu' when the requested one is unavailable
 
         self._filming_stage = self._backend.filming_stage(
             self.film,

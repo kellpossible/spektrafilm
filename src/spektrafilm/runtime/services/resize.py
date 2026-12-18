@@ -22,13 +22,16 @@ class ResizingService:
 
         if self._io.upscale_factor != 1.0:
             self.pixel_size_um /= self._io.upscale_factor
-            image = rescale(
-                image,
-                self._io.upscale_factor,
-                channel_axis=2,
-                order=3,
-            )
+            image = self._rescale(image, self._io.upscale_factor)
         return image
+
+    def _rescale(self, image: np.ndarray, factor: float):
+        return rescale(
+            image,
+            factor,
+            channel_axis=2,
+            order=3,
+        )
     
     def small_preview(self, image: np.ndarray,
                       max_size: int = 256) -> np.ndarray:

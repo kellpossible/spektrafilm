@@ -197,6 +197,59 @@ def gaussian_blur(ctx: MetalContext, image: GpuImage, sigma, *, truncate: float 
     return result
 
 
+# Sizes up to which the positions of the output samples fit the 32-bit integers of the kernel.
+_UPSCALE_MAX_POSITION = 2 ** 31 - 1
+# Below this size a line is shorter than the reach of the cubic spline.
+UPSCALE_MIN_SIZE = 4
+
+
+def rescaled_shape(height: int, width: int, scale: float) -> tuple[int, int]:
+    """Output size of ``skimage.transform.rescale`` for an image of this size."""
+    output = np.maximum(np.round(scale * np.array([height, width], dtype=np.float64)), 1)
+    return int(output[0]), int(output[1])
+
+
+def can_upscale_cubic(height: int, width: int, output_height: int, output_width: int) -> bool:
+    """Whether ``upscale_cubic`` supports these sizes."""
+    return all(
+        size >= UPSCALE_MIN_SIZE and output_size >= size and (2 * output_size + 1) * size <= _UPSCALE_MAX_POSITION
+        for size, output_size in ((height, output_height), (width, output_width))
+    )
+
+
+def spline_coefficients(ctx: MetalContext, image: GpuImage) -> GpuImage:
+    """Cubic spline coefficients of the two image axes.
+
+    Equivalent to ``scipy.ndimage.spline_filter1d(order=3, mode='mirror')``
+    along the rows and then the columns.
+    """
+    coefficients = ctx.empty(image.height, image.width)
+    ctx.run('spline_prefilter_pass', 1, image.height, struct.pack('<3I', *_dims(image), 0), (image, coefficients))
+    # the second pass works in place on the result of the first
+    ctx.run('spline_prefilter_pass', image.width, 1, struct.pack('<3I', *_dims(image), 1), (coefficients, coefficients))
+    return coefficients
+
+
+def upscale_cubic(ctx: MetalContext, image: GpuImage, output_height: int, output_width: int, *,
+                  clip_range: tuple[float, float]) -> GpuImage:
+    """Cubic spline upscaling to ``output_height`` x ``output_width``.
+
+    Equivalent to ``skimage.transform.rescale(image, scale, channel_axis=2, order=3)``
+    for ``scale >= 1``, with the output size from ``rescaled_shape``: a zoom
+    with ``scipy.ndimage.zoom(order=3, mode='mirror', grid_mode=True)`` of
+    each channel, clipped to ``clip_range``, which skimage takes as the lowest
+    and highest value of the whole input.
+    """
+    if not can_upscale_cubic(image.height, image.width, output_height, output_width):
+        raise ValueError(f'cannot upscale {image.height}x{image.width} to {output_height}x{output_width}')
+    coefficients = spline_coefficients(ctx, image)
+    out = ctx.empty(output_height, output_width)
+    params = struct.pack('<4I2f', output_width, output_height, image.width, image.height,
+                         float(clip_range[0]), float(clip_range[1]))
+    ctx.run('spline_zoom', output_width, output_height, params, (coefficients, out))
+    return out
+
+
 def nearest_indices(size: int, output_size: int) -> np.ndarray:
     """Source index of each output sample of ``scipy.ndimage.zoom(order=0, grid_mode=True)``."""
     position = np.arange(output_size, dtype=np.float64)

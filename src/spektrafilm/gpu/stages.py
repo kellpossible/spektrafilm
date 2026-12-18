@@ -25,6 +25,7 @@ from spektrafilm.model.couplers import (
     compute_dir_couplers_matrix,
 )
 from spektrafilm.model.diffusion import apply_promist_filter
+from spektrafilm.runtime.services.resize import ResizingService
 from spektrafilm.runtime.stages import FilmingStage, PrintingStage, ScanningStage
 from spektrafilm.utils.autoexposure import measure_autoexposure_ev
 from spektrafilm.utils.spectral_upsampling import (
@@ -54,6 +55,21 @@ def _output_transfer(color_space: str) -> int | None:
     if encoding is None or encoding is colour.linear_function:
         return ops.TRANSFER_LINEAR
     return None
+
+
+class MetalResizingService(ResizingService):
+    """Crops on the CPU and upscales on the GPU, where the image then stays."""
+
+    def _rescale(self, image: np.ndarray, factor: float):
+        height, width = image.shape[:2]
+        output_height, output_width = ops.rescaled_shape(height, width, factor)
+        if not ops.can_upscale_cubic(height, width, output_height, output_width):
+            # Scaling down filters the image first, which the kernel does not do.
+            return super()._rescale(image, factor)
+        ctx = get_context()
+        # skimage clips the result to the range of the input
+        clip_range = (np.nanmin(image), np.nanmax(image))
+        return ops.upscale_cubic(ctx, ctx.upload(image), output_height, output_width, clip_range=clip_range)
 
 
 _AUTO_EXPOSURE_PREVIEW_SIZE = 256  # as ResizingService.small_preview

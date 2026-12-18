@@ -15,7 +15,7 @@ from spektrafilm.runtime.params_builder import digest_params, init_params
 from spektrafilm.runtime.params_schema import SettingsParams
 from spektrafilm.runtime.pipeline import SimulationPipeline
 from spektrafilm.runtime.process import simulate
-from spektrafilm.runtime.services import SpectralLUTService
+from spektrafilm.runtime.services import ResizingService, SpectralLUTService
 from spektrafilm.runtime.stages import FilmingStage, PrintingStage, ScanningStage
 
 pytestmark = pytest.mark.unit
@@ -35,6 +35,22 @@ def test_cpu_is_the_default_backend() -> None:
     assert type(pipeline._filming_stage) is FilmingStage  # pylint: disable=protected-access
     assert type(pipeline._printing_stage) is PrintingStage  # pylint: disable=protected-access
     assert type(pipeline._scanning_stage) is ScanningStage  # pylint: disable=protected-access
+    assert type(pipeline._resize_service) is ResizingService  # pylint: disable=protected-access
+
+
+def test_metal_backend_brings_its_own_resizing_service() -> None:
+    pytest.importorskip("Metal")
+    if metal_module.metal_unavailable_reason() is not None:
+        pytest.skip("Metal is not available")
+    from spektrafilm.gpu.stages import MetalResizingService
+
+    params = init_params()
+    params.settings.compute_backend = "metal"
+    pipeline = SimulationPipeline(digest_params(params))
+
+    assert type(pipeline._resize_service) is MetalResizingService  # pylint: disable=protected-access
+    # the stages size their blurs with the service that rescaled the image
+    assert pipeline._filming_stage._resize_service is pipeline._resize_service  # pylint: disable=protected-access
 
 
 def test_cpu_backend_does_not_load_metal() -> None:

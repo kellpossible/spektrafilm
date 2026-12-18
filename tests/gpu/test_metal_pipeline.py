@@ -210,6 +210,72 @@ def test_crop_and_upscale_match_cpu(metal, crop_size, upscale_factor) -> None:
     assert_backends_agree(Case(shape=(60, 90), recipe="gradient", overrides=overrides))
 
 
+def test_upscaling_runs_on_the_gpu(metal, monkeypatch) -> None:
+    del metal
+    import spektrafilm.runtime.services.resize as resize_module
+
+    case = Case(shape=(40, 60), recipe="gradient", overrides={**SPATIAL_EFFECTS, "io.upscale_factor": 2.0})
+    expected = simulate_case(case, "cpu")
+
+    def cpu_rescale(*args, **kwargs):
+        raise AssertionError("the image was upscaled on the CPU")
+
+    monkeypatch.setattr(resize_module, "rescale", cpu_rescale)
+    result = simulate_case(case, "metal")
+
+    assert result.shape == (80, 120, 3)
+    np.testing.assert_allclose(result, expected, atol=OUTPUT_ATOL)
+
+
+@pytest.mark.parametrize(
+    ("shape", "upscale_factor"),
+    [((40, 60), 0.5), ((3, 60), 2.0), ((60, 2), 1.5)],
+    ids=["scaling-down", "few-rows", "few-columns"],
+)
+def test_sizes_the_upscale_kernel_does_not_support_are_rescaled_on_the_cpu(metal, monkeypatch, shape, upscale_factor) -> None:
+    del metal
+    import spektrafilm.runtime.services.resize as resize_module
+
+    case = Case(shape=shape, recipe="gradient", overrides={"io.upscale_factor": upscale_factor})
+    expected = simulate_case(case, "cpu")
+    calls = []
+    cpu_rescale = resize_module.rescale
+    monkeypatch.setattr(resize_module, "rescale", lambda *args, **kwargs: calls.append(args[1]) or cpu_rescale(*args, **kwargs))
+
+    result = simulate_case(case, "metal")
+
+    assert calls == [upscale_factor]
+    np.testing.assert_allclose(result, expected, atol=OUTPUT_ATOL)
+
+
+@pytest.mark.parametrize("color_space", ["sRGB", "ITU-R BT.2020"])
+def test_upscaling_an_encoded_input_matches_cpu(metal, color_space) -> None:
+    """The CPU upscales the encoded values and decodes them afterwards."""
+    del metal
+    overrides = {
+        "io.upscale_factor": 1.5,
+        "io.input_color_space": color_space,
+        "io.input_cctf_decoding": True,
+        "camera.auto_exposure": True,
+    }
+    assert_backends_agree(Case(shape=(40, 60), recipe="gradient", overrides=overrides))
+
+
+@pytest.mark.parametrize("upscale_factor", [1.5, 2.0, 3.0])
+def test_upscaling_keeps_the_pixel_size_of_the_cpu(metal, upscale_factor) -> None:
+    """Blurs, halation and grain are sized in micrometres of film."""
+    del metal
+    def pixel_size_um(backend: str, factor: float) -> float:
+        case = Case(shape=(40, 60), recipe="gradient", overrides={"io.upscale_factor": factor})
+        simulator = Simulator(build_params(case, backend))
+        simulator.process(case.image())
+        return simulator._pipeline._resize_service.pixel_size_um  # pylint: disable=protected-access
+
+    assert pixel_size_um("metal", upscale_factor) == pixel_size_um("cpu", upscale_factor)
+    # more pixels over the same piece of film
+    assert pixel_size_um("metal", upscale_factor) == pytest.approx(pixel_size_um("metal", 1.0) / upscale_factor)
+
+
 def test_single_pixel_image_matches_cpu(metal) -> None:
     """The CPU integrates the spectrum of a single pixel directly instead of using the LUT."""
     del metal

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import scipy.ndimage
 from opt_einsum import contract
+from skimage.transform import rescale
 
 pytest.importorskip("hypothesis")  # property-based tests, installed with the dev extra
 
@@ -193,6 +194,115 @@ def test_downscale_antialiased_matches_the_cpu_auto_exposure_preview(metal, seed
     expected = ResizingService(SimpleNamespace(), 35.0).small_preview(image)
     result = run(metal, ops.downscale_antialiased, image, scale=256 / longest)
     assert_close(result, expected)
+
+
+################################################################################
+# Upscaling
+
+
+upscale_shapes = st.tuples(st.integers(4, 70), st.integers(4, 70))
+upscale_factors = st.one_of(st.sampled_from([1.0, 1.5, 2.0, 3.0]), st.floats(1.0, 4.0))
+
+
+def _upscale(metal, image: np.ndarray, factor: float) -> np.ndarray:
+    return _upscale_clipped(metal, image, factor, (image.min(), image.max()))
+
+
+def _upscale_clipped(metal, image: np.ndarray, factor: float, clip_range: tuple[float, float]) -> np.ndarray:
+    output_height, output_width = ops.rescaled_shape(*image.shape[:2], factor)
+    return run(
+        metal,
+        ops.upscale_cubic,
+        image,
+        output_height=output_height,
+        output_width=output_width,
+        clip_range=clip_range,
+    )
+
+
+@property_settings(60)
+@given(seed=seeds, shape=st.tuples(st.integers(2, 90), st.integers(2, 90)))
+def test_spline_coefficients_match_scipy_for_short_and_long_lines(metal, seed, shape) -> None:
+    """Lines shorter than the reach of the filter are mirrored back and forth within it."""
+    image = random_image(seed, shape, -1, 3)
+    expected = scipy.ndimage.spline_filter1d(image, 3, axis=1, mode="mirror")
+    expected = scipy.ndimage.spline_filter1d(expected, 3, axis=0, mode="mirror")
+    assert_close(run(metal, ops.spline_coefficients, image), expected, rtol=5e-5, atol=5e-6)
+
+
+def test_spline_coefficients_leave_the_input_untouched(metal) -> None:
+    image = random_image(1, (9, 11))
+    with metal.session():
+        uploaded = metal.upload(image)
+        ops.spline_coefficients(metal, uploaded).to_numpy()
+        np.testing.assert_array_equal(uploaded.to_numpy(), image.astype(np.float32))
+
+
+@property_settings(120)
+@given(seed=seeds, shape=upscale_shapes, factor=upscale_factors, low=st.sampled_from([0.0, -2.0]), high=st.sampled_from([1.0, 40.0]))
+def test_upscale_cubic_matches_skimage_rescale(metal, seed, shape, factor, low, high) -> None:
+    image = random_image(seed, shape, low, high)
+    expected = rescale(image, factor, channel_axis=2, order=3)
+    assert_close(_upscale(metal, image, factor), expected, rtol=5e-5, atol=5e-6)
+
+
+@pytest.mark.parametrize("factor", [1.0, 1.5, 2.0, 3.3])
+def test_upscale_cubic_clips_the_overshoot_of_edges_like_skimage(metal, factor) -> None:
+    # A spline rings around a step; skimage clips the result to the range of the input.
+    image = np.zeros((12, 16, 3))
+    image[:, 8:] = 1.0
+    image[5:, :, 1] = 0.25
+    expected = rescale(image, factor, channel_axis=2, order=3)
+    result = _upscale(metal, image, factor)
+    assert_close(result, expected, rtol=5e-5, atol=5e-6)
+    assert result.min() >= 0.0 and result.max() <= 1.0
+    if factor > 1.0:
+        unclipped = _upscale_clipped(metal, image, factor, (-10.0, 10.0))
+        assert unclipped.min() < -0.01 and unclipped.max() > 1.01
+
+
+def test_upscale_cubic_matches_skimage_for_an_image_wider_than_the_filter_horizon(metal) -> None:
+    image = random_image(5, (6, 700))
+    assert_close(_upscale(metal, image, 1.5), rescale(image, 1.5, channel_axis=2, order=3), rtol=5e-5, atol=5e-6)
+    assert_close(_upscale(metal, image.swapaxes(0, 1).copy(), 2.0), rescale(image.swapaxes(0, 1), 2.0, channel_axis=2, order=3), rtol=5e-5, atol=5e-6)
+
+
+@property_settings(200)
+@given(height=st.integers(1, 5000), width=st.integers(1, 5000), factor=st.one_of(st.floats(0.05, 5.0), st.sampled_from([0.5, 1.5, 2.5])))
+def test_rescaled_shape_is_the_output_shape_of_skimage(height, width, factor) -> None:
+    orig_shape = np.asarray((height, width, 3))
+    # as skimage.transform.rescale computes it, without resizing an image
+    expected = np.maximum(np.round(np.concatenate((np.atleast_1d(factor), [factor, 1])) * orig_shape), 1)
+    assert ops.rescaled_shape(height, width, factor) == (int(expected[0]), int(expected[1]))
+
+
+@pytest.mark.parametrize(("shape", "factor"), [((5, 5), 1.5), ((7, 9), 2.0), ((4, 4), 1.1), ((6, 3), 2.5)])
+def test_rescaled_shape_matches_a_real_rescale_at_half_way_sizes(shape, factor) -> None:
+    assert ops.rescaled_shape(*shape, factor) == rescale(np.zeros((*shape, 3)), factor, channel_axis=2, order=3).shape[:2]
+
+
+@pytest.mark.parametrize(
+    ("height", "width", "output_height", "output_width", "expected"),
+    [
+        (4, 4, 4, 4, True),
+        (4, 4, 8, 6, True),
+        (3, 40, 6, 80, False),  # a line shorter than the reach of the spline
+        (40, 3, 80, 6, False),
+        (40, 40, 20, 80, False),  # scaling down along one axis
+        (40, 40, 80, 39, False),
+        (20000, 20000, 40000, 40000, True),
+        (30000, 30000, 60000, 60000, False),  # positions no longer fit 32-bit integers
+    ],
+)
+def test_can_upscale_cubic(height, width, output_height, output_width, expected) -> None:
+    assert ops.can_upscale_cubic(height, width, output_height, output_width) is expected
+
+
+def test_upscale_cubic_refuses_sizes_it_does_not_support(metal) -> None:
+    with metal.session():
+        image = metal.upload(random_image(0, (8, 8)))
+        with pytest.raises(ValueError, match="cannot upscale"):
+            ops.upscale_cubic(metal, image, 4, 16, clip_range=(0.0, 1.0))
 
 
 ################################################################################

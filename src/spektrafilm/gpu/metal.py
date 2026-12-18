@@ -19,6 +19,7 @@ SHADER_FILES = (
     'common.metal',
     'pointwise.metal',
     'blur.metal',
+    'resize.metal',
     'lut.metal',
     'noise.metal',
 )

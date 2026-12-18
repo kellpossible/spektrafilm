@@ -14,6 +14,7 @@ from typing import Callable, ContextManager
 
 import numpy as np
 
+from spektrafilm.runtime.services.resize import ResizingService
 from spektrafilm.runtime.stages import FilmingStage, PrintingStage, ScanningStage
 
 COMPUTE_BACKENDS = ("cpu", "metal")
@@ -25,6 +26,7 @@ class ComputeBackend:
     filming_stage: type
     printing_stage: type
     scanning_stage: type
+    resizing_service: type
     session: Callable[[], ContextManager]
     to_numpy: Callable[[object], np.ndarray | None]
 
@@ -38,6 +40,7 @@ CPU_BACKEND = ComputeBackend(
     filming_stage=FilmingStage,
     printing_stage=PrintingStage,
     scanning_stage=ScanningStage,
+    resizing_service=ResizingService,
     session=contextlib.nullcontext,
     to_numpy=_identity,
 )
@@ -48,6 +51,7 @@ def _metal_backend() -> ComputeBackend:
     from spektrafilm.gpu.stages import (  # pylint: disable=import-outside-toplevel
         MetalFilmingStage,
         MetalPrintingStage,
+        MetalResizingService,
         MetalScanningStage,
     )
 
@@ -63,6 +67,7 @@ def _metal_backend() -> ComputeBackend:
         filming_stage=MetalFilmingStage,
         printing_stage=MetalPrintingStage,
         scanning_stage=MetalScanningStage,
+        resizing_service=MetalResizingService,
         session=context.session,
         to_numpy=to_numpy,
     )

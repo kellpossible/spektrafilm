@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
 from qtpy import QtCore
+
+from spektrafilm.utils.cancellation import SimulationCancelled, cancellable
 
 
 DISPLAY_PREVIEW_COLOR_SPACE = 'sRGB'
@@ -36,6 +39,7 @@ class SimulationResult:
 class SimulationWorkerSignals(QObject):
     finished = Signal(object)
     failed = Signal(str)
+    cancelled = Signal()
 
 
 class SimulationWorker(QRunnable):
@@ -43,13 +47,30 @@ class SimulationWorker(QRunnable):
         super().__init__()
         self._request = request
         self._execute_request = execute_request
+        self._cancel_requested = threading.Event()
         self.signals = SimulationWorkerSignals()
+
+    def cancel(self) -> None:
+        """Ask the simulation to stop. It does so at its next step, and reports ``cancelled``."""
+        self._cancel_requested.set()
+
+    @property
+    def cancel_requested(self) -> bool:
+        return self._cancel_requested.is_set()
 
     def run(self) -> None:
         try:
-            result = self._execute_request(self._request)
+            with cancellable(self._cancel_requested.is_set):
+                result = self._execute_request(self._request)
+        except SimulationCancelled:
+            self.signals.cancelled.emit()
+            return
         except (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError) as exc:
             self.signals.failed.emit(f'{type(exc).__name__}: {exc}')
+            return
+        if self.cancel_requested:
+            # The request came after the last step: the result is still not wanted.
+            self.signals.cancelled.emit()
             return
         self.signals.finished.emit(result)
 

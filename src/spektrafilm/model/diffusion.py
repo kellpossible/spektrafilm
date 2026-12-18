@@ -1,6 +1,7 @@
 import numpy as np
 import scipy.ndimage
 from scipy.interpolate import PchipInterpolator
+from spektrafilm.utils.cancellation import raise_if_cancelled
 # from spectral_film_lab.utils.fast_gaussian_filter import fast_gaussian_filter
 # from spectral_film_lab.utils.fft_gaussian_filter import fft_gaussian_filter
 
@@ -44,6 +45,7 @@ def apply_halation_um(raw, halation, pixel_size_um):
     
     if halation.active:
         for i in np.arange(3):
+            raise_if_cancelled()
             if halation_strength[i]>0:
                 raw[:,:,i] += halation_strength[i]*scipy.ndimage.gaussian_filter(raw[:,:,i], halation_size_pixel[i], truncate=7)
                 raw[:,:,i] /= (1+halation_strength[i])
@@ -52,6 +54,7 @@ def apply_halation_um(raw, halation, pixel_size_um):
         #     raw /= (1+halation_strength)
                 
         for i in np.arange(3):
+            raise_if_cancelled()
             if scattering_strength[i]>0:
                 raw[:,:,i] += scattering_strength[i]*scipy.ndimage.gaussian_filter(raw[:,:,i], scattering_size_pixel[i], truncate=7)
                 raw[:,:,i] /= (1+scattering_strength[i])

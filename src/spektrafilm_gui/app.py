@@ -1,3 +1,4 @@
+import signal
 from dataclasses import dataclass, fields
 from importlib import import_module
 from typing import Any, Callable, cast
@@ -309,10 +310,33 @@ def create_app() -> GuiApp:
         main_window=main_window,
     )
 
+def install_interrupt_handler(controller: GuiController) -> None:
+    """Make Ctrl-C stop a running simulation, and quit only when none is running.
+
+    The handler found in place, which quits the application, still handles an
+    interrupt that finds nothing to stop: with no simulation running, or with
+    one that has already been asked to stop. Call this once the event loop
+    runs, after napari has installed its own handler.
+    """
+    quit_handler = signal.getsignal(signal.SIGINT)
+
+    def handle_interrupt(signum, frame) -> None:
+        if controller.cancel_simulation():
+            return
+        if callable(quit_handler):
+            quit_handler(signum, frame)
+
+    signal.signal(signal.SIGINT, handle_interrupt)
+
+
 def main():
     napari = import_module('napari')
     app = create_app()
     show_viewer_window(app.viewer)
+    # napari sets up its handling of Ctrl-C when the event loop starts.
+    QTimer.singleShot(0, lambda: install_interrupt_handler(app.controller))
+    # Do not keep computing for a window that is gone.
+    QtWidgets.QApplication.instance().aboutToQuit.connect(app.controller.cancel_simulation)
     napari.run()
 
 

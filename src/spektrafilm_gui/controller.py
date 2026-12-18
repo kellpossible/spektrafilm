@@ -50,6 +50,7 @@ QFileDialog = QtWidgets.QFileDialog
 QMessageBox = QtWidgets.QMessageBox
 SimulationRequest = runtime.SimulationRequest
 SimulationResult = runtime.SimulationResult
+SimulationCancelled = runtime.SimulationCancelled
 STARTUP_PREVIEW_ASPECT_RATIO = (3, 2)
 
 _RAW_EXTENSIONS = frozenset({
@@ -426,7 +427,32 @@ class GuiController:
         )
 
     def run_scan(self) -> None:
+        # While a scan runs its button cancels it.
+        if self._active_simulation_label == 'Scan':
+            self.cancel_simulation()
+            return
         self._start_simulation(source_layer_name=INPUT_LAYER_NAME, mode_label='Scan')
+
+    def cancel_simulation(self) -> bool:
+        """Ask the running simulation to stop.
+
+        Returns whether a simulation was asked to stop now: ``False`` when none
+        is running or when it has been asked already.
+        """
+        worker = self._active_simulation_worker
+        cancel = getattr(worker, 'cancel', None)
+        if not callable(cancel) or getattr(worker, 'cancel_requested', False):
+            return False
+
+        cancel()
+        mode_label = self._active_simulation_label or 'Simulation'
+        set_status(self._viewer, f'Cancelling {mode_label.lower()}...', timeout_ms=0)
+        # The request has been taken; the simulation stops at its next step.
+        scan_button = getattr(getattr(self._widgets, 'simulation', None), 'scan_button', None)
+        set_enabled = getattr(scan_button, 'setEnabled', None)
+        if callable(set_enabled):
+            set_enabled(False)
+        return True
 
     def request_auto_preview(self, *_args) -> None:
         if self._auto_preview_scheduled:
@@ -849,6 +875,10 @@ class GuiController:
                 self._runtime_simulator.update_params(digested_params)
             self._next_runtime_digest_applies_stock_specifics = False
             return self._runtime_simulator.process(image_data)
+        except SimulationCancelled:
+            # Nothing went wrong, so the simulator stays. A new one would apply the
+            # specifics of the film stock again, over settings edited since.
+            raise
         except Exception:
             self._runtime_simulator = None
             raise
@@ -937,6 +967,7 @@ class GuiController:
         worker = runtime.SimulationWorker(request, execute_request=self._execute_simulation_request)
         worker.signals.finished.connect(self._on_simulation_finished)
         worker.signals.failed.connect(self._on_simulation_failed)
+        worker.signals.cancelled.connect(self._on_simulation_cancelled)
         self._active_simulation_worker = worker
         self._active_simulation_label = mode_label
         self._active_simulation_reports_status = report_status
@@ -985,6 +1016,19 @@ class GuiController:
         set_status(self._viewer, f'{mode_label} failed' + (', output not saved' if pending_save is not None else ''))
         self._replay_pending_auto_preview()
 
+    def _on_simulation_cancelled(self) -> None:
+        self._active_simulation_worker = None
+        mode_label = self._active_simulation_label or 'Simulation'
+        self._active_simulation_label = None
+        self._active_simulation_reports_status = True
+        self._active_scan_settings = None
+        self._active_scan_input = None
+        pending_save, self._pending_save = self._pending_save, None
+        self._set_simulation_controls_enabled(True)
+        # The output layer keeps what it showed before.
+        set_status(self._viewer, f'{mode_label} cancelled' + (', output not saved' if pending_save is not None else ''))
+        self._replay_pending_auto_preview()
+
     def _set_simulation_controls_enabled(self, enabled: bool) -> None:
         simulation_section = getattr(self._widgets, 'simulation', None)
         if simulation_section is None:
@@ -994,6 +1038,14 @@ class GuiController:
             set_enabled = getattr(button, 'setEnabled', None)
             if callable(set_enabled):
                 set_enabled(enabled)
+        # A scan takes long enough to be worth stopping: its button turns into the way to do so.
+        self._set_scan_cancellable(not enabled and self._active_simulation_label == 'Scan')
+
+    def _set_scan_cancellable(self, cancellable: bool) -> None:
+        simulation_section = getattr(self._widgets, 'simulation', None)
+        set_scan_cancellable = getattr(simulation_section, 'set_scan_cancellable', None)
+        if callable(set_scan_cancellable):
+            set_scan_cancellable(cancellable)
 
     def _run_simulation(self, *, source_layer_name: str) -> None:
         image_data = self._simulation_input_image(source_layer_name=source_layer_name)

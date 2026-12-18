@@ -7,6 +7,7 @@ from spektrafilm.model.couplers import apply_density_correction_dir_couplers
 from spektrafilm.model.density_curves import interpolate_exposure_to_density
 from spektrafilm.model.grain import apply_grain
 from spektrafilm.runtime.params_schema import DirCouplersParams, GrainParams
+from spektrafilm.utils.cancellation import raise_if_cancelled
 
 
 FloatArray: TypeAlias = NDArray[np.float64]
@@ -56,6 +57,7 @@ def develop(
         normalized_density_curves,
         gamma_factor=gamma_factor,
     )
+    raise_if_cancelled()
     density_cmy = apply_density_correction_dir_couplers(
         density_cmy,
         log_raw,
@@ -66,6 +68,7 @@ def develop(
         profile_type,
         gamma_factor=gamma_factor,
     )
+    raise_if_cancelled()
     return apply_grain(
         density_cmy,
         pixel_size_um,

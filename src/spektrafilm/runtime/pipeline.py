@@ -6,6 +6,7 @@ from PIL.ImageQt import rgb
 import numpy as np
 
 from spektrafilm.runtime.backends import resolve_compute_backend
+from spektrafilm.utils.cancellation import raise_if_cancelled
 from spektrafilm.runtime.services import (
     EnlargerService,
     ResizingService,
@@ -113,22 +114,32 @@ class SimulationPipeline:
         return rgb_scan
     
     def _preprocess(self, image):
+        # A simulation that was asked to stop does so between its steps.
+        raise_if_cancelled()
         image = np.double(np.array(image)[:, :, 0:3])
         image = self._filming_stage.auto_exposure(image) # autoexposure service?
+        raise_if_cancelled()
         image = self._resize_service.crop_and_rescale(image)
+        raise_if_cancelled()
         return image
     
     def _pipeline_scan_film(self, rgb_image):
         log_raw_film = self._filming_stage.expose(rgb_image)
+        raise_if_cancelled()
         cmy_film = self._filming_stage.develop(log_raw_film)
+        raise_if_cancelled()
         rgb_scan = self._scanning_stage.scan(cmy_film)
         return rgb_scan
     
     def _pipeline_print(self, rgb_image):
         log_raw_film = self._filming_stage.expose(rgb_image)
+        raise_if_cancelled()
         cmy_film = self._filming_stage.develop(log_raw_film)
+        raise_if_cancelled()
         log_raw_print = self._printing_stage.expose(cmy_film)
+        raise_if_cancelled()
         cmy_print = self._printing_stage.develop(log_raw_print)
+        raise_if_cancelled()
         rgb_scan = self._scanning_stage.scan(cmy_print)
         return rgb_scan
     

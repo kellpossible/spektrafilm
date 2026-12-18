@@ -712,6 +712,14 @@ class SimulationSection(DataclassSection):
     def action_bar(self) -> QWidget:
         return self.bottom_bar
 
+    def set_scan_cancellable(self, cancellable: bool) -> None:
+        """Turn the scan button into a cancel button while a scan runs, and back."""
+        spec = get_button_spec('cancel' if cancellable else 'scan')
+        self.scan_button.setText(spec.text if spec.preserve_case else _normalize_ui_text(spec.text))
+        self.scan_button.setToolTip(spec.tooltip or '')
+        if cancellable:
+            self.scan_button.setEnabled(True)
+
     def set_auto_preview_value(self, value: bool) -> None:
         self.bottom_auto_preview.setChecked(value)
 

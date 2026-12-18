@@ -3,6 +3,7 @@ import scipy
 import scipy.ndimage
 from spektrafilm.model.density_curves import interp_density_cmy_layers
 from spektrafilm.runtime.params_schema import GrainParams
+from spektrafilm.utils.cancellation import raise_if_cancelled
 from spektrafilm.utils.fast_stats import fast_binomial, fast_poisson, fast_lognormal_from_mean_std
 # from spectral_film_lab.utils.fast_gaussian_filter import fast_gaussian_filter
 
@@ -92,6 +93,7 @@ def apply_grain_to_density(density_cmy,
     density_cmy_out = np.zeros_like(density_cmy)
     for ch in np.arange(3):
         for sl in np.arange(n_sub_layers):
+            raise_if_cancelled()
             density_cmy_out[:,:,ch] += layer_particle_model(density_cmy[:,:,ch],
                                                             density_max=density_max[ch],
                                                             n_particles_per_pixel=n_particles_per_pixel[ch],
@@ -142,6 +144,7 @@ def apply_grain_to_density_layers(density_cmy_layers, # x,y,sublayers,rgb
     density_cmy_out = np.zeros(density_cmy_layers.shape[0:3])
     for ch in np.arange(3): # rgb channels
         for sl in np.arange(3): # sublayers
+            raise_if_cancelled()
             density_cmy_out[:,:,ch] += layer_particle_model(density_cmy_layers[:,:,sl,ch],
                                                             density_max=density_max_layers[sl,ch],
                                                             n_particles_per_pixel=n_particles_per_pixel[sl,ch],

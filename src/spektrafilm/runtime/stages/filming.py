@@ -6,6 +6,7 @@ from spektrafilm.model.color_filters import compute_band_pass_filter
 from spektrafilm.model.diffusion import apply_gaussian_blur_um, apply_halation_um
 from spektrafilm.model.emulsion import compute_density_spectral, develop, develop_simple
 from spektrafilm.utils.autoexposure import measure_autoexposure_ev
+from spektrafilm.utils.cancellation import raise_if_cancelled
 from spektrafilm.utils.spectral_upsampling import rgb_to_raw_hanatos2025, rgb_to_raw_mallett2019
 from spektrafilm.utils.timings import timeit
 
@@ -46,9 +47,12 @@ class FilmingStage:
             color_space=self._io.input_color_space,
             apply_cctf_decoding=self._io.input_cctf_decoding,
         )
+        raise_if_cancelled()
         raw *= 2 ** self._camera.exposure_compensation_ev
         raw = apply_gaussian_blur_um(raw, self._camera.lens_blur_um, self._resize_service.pixel_size_um)
+        raise_if_cancelled()
         raw = apply_halation_um(raw, self._film_render.halation, self._resize_service.pixel_size_um)
+        raise_if_cancelled()
         raw *= self._color_reference_service.black_white_filming_exposure_correction()
         log_raw = np.log10(np.fmax(raw, 0.0) + 1e-10)
         return log_raw

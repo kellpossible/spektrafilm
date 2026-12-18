@@ -419,6 +419,11 @@ GUI_BUTTON_SPECS = {
         tooltip="Run the full simulation on the full-resolution input",
         preserve_case=True,
     ),
+    "cancel": ButtonSpec(
+        text="CANCEL",
+        tooltip="Stop the scan that is running. The output keeps what it showed before.",
+        preserve_case=True,
+    ),
     "save": ButtonSpec(
         text="SAVE",
         tooltip="Save a full-resolution scan with the current settings to an image file. The scan is computed first unless the output shown is already an up to date scan.",
